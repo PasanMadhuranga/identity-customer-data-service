@@ -723,6 +723,10 @@ var DeleteBlockingKeysSQL = newQuery("CDS-IDR-01",
 var DeleteBlockingKeysByAttributeSQL = newQuery("CDS-IDR-02",
 	`DELETE FROM blocking_keys WHERE org_id = $1 AND attribute_name = $2`)
 
+// IRGetBlockingKeyAttributes lists the attributes that have blocking keys in an org.
+var IRGetBlockingKeyAttributes = newQuery("CDS-IDR-26",
+	`SELECT DISTINCT attribute_name FROM blocking_keys WHERE org_id = $1`)
+
 // IRGetProfilesForOrgAfter walks an org's profiles by key rather than by offset. OFFSET
 // pagination re-runs the query for each page, so a profile inserted with a lower id while
 // the scan is in flight shifts every later row back one place and one row is never read —

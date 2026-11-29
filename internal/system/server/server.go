@@ -51,6 +51,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 
 	irWorker "github.com/wso2/identity-customer-data-service/internal/identity_resolution/worker"
+	"github.com/wso2/identity-customer-data-service/internal/unification_rules/reindex"
 )
 
 func initDatabaseFromConfig(cdsConfig *config.Config) error {
@@ -179,6 +180,8 @@ func Run(cdsHome string) {
 	}
 	workers.RegisterFuzzyResolveFunc(irWorker.ResolveProfileAsync)
 	workers.RegisterReindexAfterMergeFunc(irWorker.ReindexAfterMerge)
+	// Keep the blocking index of each sub organization in line with the rules that run in it.
+	reindex.Start()
 
 	// Initialize Schema Sync worker
 	if err := workers.StartSchemaSyncWorker(); err != nil {

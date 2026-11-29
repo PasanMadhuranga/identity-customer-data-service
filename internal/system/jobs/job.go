@@ -111,9 +111,17 @@ var ErrLost = errors.New("the background job was cancelled or taken over")
 // can both find no job; the second insert then fails on the unique key, and outside a transaction of the caller
 // the request is made again, which merges it.
 func Enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID, payload string) (Job, error) {
-	job, err := enqueue(ctx, jobType, jobKey, orgID, primaryOrgID, payload)
+	return EnqueueMerged(ctx, jobType, jobKey, orgID, primaryOrgID, func(*Job) string { return payload })
+}
+
+// EnqueueMerged is Enqueue with a payload made from the job that the request merges into, or from nil when there
+// is none. A job type whose requests add to the work of a pending job, rather than replace it, joins the two
+// payloads in it. The job is locked while it runs, so no other request merges in between.
+func EnqueueMerged(ctx context.Context, jobType, jobKey, orgID, primaryOrgID string,
+	payloadOf func(existing *Job) string) (Job, error) {
+	job, err := enqueue(ctx, jobType, jobKey, orgID, primaryOrgID, payloadOf)
 	if err != nil && jobKey != "" && dbModel.TxFromContext(ctx) == nil {
-		job, err = enqueue(ctx, jobType, jobKey, orgID, primaryOrgID, payload)
+		job, err = enqueue(ctx, jobType, jobKey, orgID, primaryOrgID, payloadOf)
 	}
 	if err != nil {
 		return job, fmt.Errorf("record a %s job for organization %s: %w", jobType, orgID, err)
@@ -121,7 +129,8 @@ func Enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID, payload 
 	return job, nil
 }
 
-func enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID, payload string) (Job, error) {
+func enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID string,
+	payloadOf func(existing *Job) string) (Job, error) {
 	now := time.Now().UTC()
 	var job Job
 	err := runInTransaction(ctx, func(txCtx context.Context) error {
@@ -132,6 +141,7 @@ func enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID, payload 
 				return err
 			}
 		}
+		payload := payloadOf(existing)
 		if existing != nil {
 			if err := exec(txCtx, scripts.MergeBackgroundJob, payload, now, existing.JobID); err != nil {
 				return err
@@ -180,6 +190,18 @@ func Lock(ctx context.Context, jobID string) (*Job, error) {
 // UpdatePayload sets the payload of a job, in the transaction of ctx when there is one.
 func UpdatePayload(ctx context.Context, jobID, payload string) error {
 	return exec(ctx, scripts.UpdateBackgroundJobPayload, payload, time.Now().UTC(), jobID)
+}
+
+// UpdatePayloadOf sets the payload of a job that this node holds to what update makes of the stored job, with the
+// job locked, so that no request merges in between. It does nothing when the job is gone or another node holds it.
+func UpdatePayloadOf(ctx context.Context, job Job, update func(stored Job) string) error {
+	return runInTransaction(ctx, func(txCtx context.Context) error {
+		stored, err := Lock(txCtx, job.JobID)
+		if err != nil || stored == nil || stored.LeaseOwner != job.LeaseOwner {
+			return err
+		}
+		return UpdatePayload(txCtx, job.JobID, update(*stored))
+	})
 }
 
 // Delete removes a job, in the transaction of ctx when there is one.

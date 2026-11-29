@@ -27,6 +27,7 @@ import (
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
+	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	"github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/sharing/store"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
@@ -103,6 +104,7 @@ func CreateOrgAccess(ctx context.Context, primary orgModel.Organization,
 	if err := store.CreatePolicy(ctx, p); err != nil {
 		return nil, err
 	}
+	treechange.Changed(primary.OrgID)
 	resp := toOrgAccessResponse(p)
 	return &resp, nil
 }
@@ -162,6 +164,7 @@ func UpdateOrgAccess(ctx context.Context, primary orgModel.Organization, policyI
 	if err := store.ReplaceTargets(ctx, p.PolicyID, targets); err != nil {
 		return nil, err
 	}
+	treechange.Changed(primary.OrgID)
 	resp := toOrgAccessResponse(*p)
 	return &resp, nil
 }
@@ -172,7 +175,11 @@ func DeleteOrgAccess(ctx context.Context, primary orgModel.Organization, policyI
 	if err != nil {
 		return err
 	}
-	return store.DeletePolicy(ctx, p.PolicyID)
+	if err := store.DeletePolicy(ctx, p.PolicyID); err != nil {
+		return err
+	}
+	treechange.Changed(primary.OrgID)
+	return nil
 }
 
 // requireSyncedTree returns an error until the organization tree is synced at least once.

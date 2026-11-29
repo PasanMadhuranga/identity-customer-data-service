@@ -29,6 +29,7 @@ import (
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
+	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
@@ -313,7 +314,22 @@ func (urs *UnificationRuleService) PatchUnificationRule(ctx context.Context,
 			}, http.StatusBadRequest)
 		}
 	}
-	return store.PatchUnificationRule(ctx, ruleID, orgID, updatedRule)
+	if err := store.PatchUnificationRule(ctx, ruleID, orgID, updatedRule); err != nil {
+		return err
+	}
+	notifyIfShared(ctx, ruleID, orgID, keyShapeChanged(existingRules, ruleID, updatedRule))
+	return nil
+}
+
+// keyShapeChanged reports whether the patch changes the attribute type or the method of the rule,
+// which decide the shape of the keys that the rule writes.
+func keyShapeChanged(existingRules []model.UnificationRule, ruleID string, updated model.UnificationRule) bool {
+	for _, rule := range existingRules {
+		if rule.RuleID == ruleID {
+			return rule.AttributeType != updated.AttributeType || rule.UnificationMethod != updated.UnificationMethod
+		}
+	}
+	return false
 }
 
 // DeleteUnificationRule deletes a unification rule of the organization and its sharing policies.
@@ -325,10 +341,36 @@ func (urs *UnificationRuleService) DeleteUnificationRule(ctx context.Context, ru
 	if err != nil || rule == nil {
 		return err
 	}
+	shared, err := sharingService.IsShared(ctx, model.SharingResourceType, ruleID, orgID)
+	if err != nil {
+		return err
+	}
 	if err := store.DeleteUnificationRule(ctx, ruleID, orgID); err != nil {
 		return err
 	}
+	// The rule no longer runs anywhere, even when its policies are not yet removed.
+	if shared {
+		defer treechange.RuleChanged(orgID, ruleID, rule.PropertyName)
+	}
 	return sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, ruleID)
+}
+
+// notifyIfShared reports a change of the tree when the rule is shared, because the change can
+// change the rules that run in the sub organizations. A rule that is not shared runs only in its
+// own organization.
+func notifyIfShared(ctx context.Context, ruleID, orgID string, shapeChanged bool) {
+	shared, err := sharingService.IsShared(ctx, model.SharingResourceType, ruleID, orgID)
+	if err != nil {
+		log.GetLogger().Error(fmt.Sprintf("Failed to check whether rule '%s' is shared. The blocking index of "+
+			"the sub organizations is reconciled anyway.", ruleID), log.Error(err))
+	}
+	switch {
+	case !shared && err == nil:
+	case shapeChanged:
+		treechange.RuleChanged(orgID, ruleID, "")
+	default:
+		treechange.Changed(orgID)
+	}
 }
 
 // findEffectiveAttribute returns the attribute with the name from the effective schema of the

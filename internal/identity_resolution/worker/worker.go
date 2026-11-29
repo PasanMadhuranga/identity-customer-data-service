@@ -662,13 +662,24 @@ var backfillsInFlight sync.Map
 // looks exactly like a fully indexed one, and silently under-matches until the next time
 // every affected profile happens to be updated.
 func IndexNewAttribute(ctx context.Context, orgID string, rule urModel.UnificationRule) {
+	if errors.Is(BackfillAttribute(ctx, orgID, rule), errBackfillRunning) {
+		log.GetLogger().Info(fmt.Sprintf("Reindexer: backfill already running for '%s' in org '%s', skipping",
+			rule.PropertyName, orgID))
+	}
+}
+
+// errBackfillRunning is the error of BackfillAttribute when a backfill of the same attribute of
+// the organization is already running.
+var errBackfillRunning = errors.New("a backfill of the attribute is already running")
+
+// BackfillAttribute is IndexNewAttribute, and it returns an error when the attribute is not fully
+// indexed: the scan stopped, a batch was not stored, or another backfill of the attribute runs.
+func BackfillAttribute(ctx context.Context, orgID string, rule urModel.UnificationRule) error {
 	logger := log.GetLogger()
 
 	inFlightKey := orgID + "|" + rule.PropertyName
 	if _, running := backfillsInFlight.LoadOrStore(inFlightKey, true); running {
-		logger.Info(fmt.Sprintf("Reindexer: backfill already running for '%s' in org '%s', skipping",
-			rule.PropertyName, orgID))
-		return
+		return errBackfillRunning
 	}
 	defer backfillsInFlight.Delete(inFlightKey)
 
@@ -695,6 +706,7 @@ func IndexNewAttribute(ctx context.Context, orgID string, rule urModel.Unificati
 
 	totalIndexed, totalScanned := 0, 0
 	afterProfileID := ""
+	var batchErr error
 
 	for {
 		profiles, err := irStore.GetProfilesForOrgAfter(ctx, orgID, afterProfileID, constants.GetProfilesPageSize)
@@ -702,7 +714,7 @@ func IndexNewAttribute(ctx context.Context, orgID string, rule urModel.Unificati
 			logger.Error(fmt.Sprintf(
 				"Reindexer: backfill of '%s' for org '%s' ABORTED after %d profiles — the index is incomplete",
 				rule.PropertyName, orgID, totalScanned), log.Error(err))
-			return
+			return err
 		}
 		if len(profiles) == 0 {
 			break
@@ -731,6 +743,7 @@ func IndexNewAttribute(ctx context.Context, orgID string, rule urModel.Unificati
 				logger.Error(fmt.Sprintf(
 					"Reindexer: batch insert failed for org '%s' at profile '%s' — those profiles are unindexed",
 					orgID, afterProfileID), log.Error(err))
+				batchErr = err
 			} else {
 				totalIndexed += len(perProfileKeys)
 			}
@@ -743,13 +756,21 @@ func IndexNewAttribute(ctx context.Context, orgID string, rule urModel.Unificati
 
 	logger.Info(fmt.Sprintf("Reindexer: backfill of '%s' for org '%s' complete — %d of %d profiles indexed",
 		rule.PropertyName, orgID, totalIndexed, totalScanned))
+	return batchErr
 }
 
 // RemoveAttributeIndex removes all blocking keys for a specific attribute in an org.
 // Called when a unification rule is deleted or deactivated.
 func RemoveAttributeIndex(ctx context.Context, orgID string, attributeName string) {
-	logger := log.GetLogger()
-	if err := irStore.DeleteBlockingKeysByAttribute(ctx, orgID, attributeName); err != nil {
-		logger.Error(fmt.Sprintf("Reindexer: failed to remove attribute index '%s'", attributeName), log.Error(err))
+	_ = DeleteAttributeIndex(ctx, orgID, attributeName)
+}
+
+// DeleteAttributeIndex is RemoveAttributeIndex, and it returns the error of the removal.
+func DeleteAttributeIndex(ctx context.Context, orgID string, attributeName string) error {
+	err := irStore.DeleteBlockingKeysByAttribute(ctx, orgID, attributeName)
+	if err != nil {
+		log.GetLogger().Error(fmt.Sprintf("Reindexer: failed to remove attribute index '%s'", attributeName),
+			log.Error(err))
 	}
+	return err
 }

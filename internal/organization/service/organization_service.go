@@ -31,6 +31,7 @@ import (
 	adminConfigStore "github.com/wso2/identity-customer-data-service/internal/admin_config/store"
 	"github.com/wso2/identity-customer-data-service/internal/organization/model"
 	"github.com/wso2/identity-customer-data-service/internal/organization/store"
+	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
@@ -210,6 +211,7 @@ func runTreeSync(ctx context.Context, primary model.Ref) {
 		values[model.ConfigTreeSyncState] = model.TreeSyncSynced
 		values[model.ConfigTreeSyncedAt] = finished
 		values[model.ConfigTreeSyncError] = ""
+		treechange.Changed(primary.ID)
 	}
 	treeSyncMu.Lock()
 	defer treeSyncMu.Unlock()
@@ -402,7 +404,11 @@ func HandleSyncEvent(ctx context.Context, pathHandle string, event model.SyncEve
 			PrimaryOrgID: primary.OrgID,
 			Status:       status,
 		}
-		return store.UpsertOrganization(ctx, org)
+		if err := store.UpsertOrganization(ctx, org); err != nil {
+			return err
+		}
+		treechange.Changed(primary.OrgID)
+		return nil
 
 	case model.EventOrgDeleted:
 		previous, err := store.GetOrganizationByID(ctx, event.OrgID)
@@ -414,7 +420,10 @@ func HandleSyncEvent(ctx context.Context, pathHandle string, event model.SyncEve
 				"organization of primary organization '%s'.", event.Event, event.OrgID, primaryHandle))
 			return nil
 		}
-		return store.UpdateOrganizationStatus(ctx, previous.OrgID, model.StatusDeleted)
+		if err := store.UpdateOrganizationStatus(ctx, previous.OrgID, model.StatusDeleted); err != nil {
+			return err
+		}
+		treechange.Changed(primary.OrgID)
 	}
 	return nil
 }
@@ -532,4 +541,10 @@ func GetAncestors(ctx context.Context, org model.Organization) ([]model.Ancestor
 		return nil, nil
 	}
 	return store.GetAncestors(ctx, org.OrgID)
+}
+
+// GetTreeOrganizations returns the stored organizations of the tree of the primary organization, in
+// every status.
+func GetTreeOrganizations(ctx context.Context, primaryID string) ([]model.Organization, error) {
+	return store.GetOrganizationsByPrimaryOrg(ctx, primaryID)
 }

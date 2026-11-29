@@ -460,7 +460,7 @@ func GetProfilesByIDs(ctx context.Context, profileIDs []string) ([]model.Profile
 // rarityCache memoises value frequencies. Frequencies move slowly and are only used to
 // pick a band, so a short TTL keeps the scoring path off the database for hot values
 // without letting a genuinely spreading value stay classified as rare.
-var rarityCache = cache.NewCache(constants.RarityLookupCacheTTL)
+var rarityCache = cache.New("value_rarity", constants.RarityLookupCacheTTL)
 
 // CountProfilesByBlockingKey reports how many profiles in the org already carry the given
 // exact blocking key — that is, how common the value is within the tenant.

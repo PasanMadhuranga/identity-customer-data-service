@@ -82,7 +82,7 @@ func AddUnificationRule(ctx context.Context, rule model.UnificationRule, orgID s
 // times a year. The TTL is a backstop rather than the mechanism: a write on this instance
 // invalidates immediately, and the TTL bounds how long another instance can serve a stale
 // set after a rule changes elsewhere.
-var rulesCache = cache.NewCache(constants.UnificationRulesCacheTTL)
+var rulesCache = cache.New("unification_rules", constants.UnificationRulesCacheTTL)
 
 // invalidateRulesCache drops every cached rule set. Rule writes are rare and the cache is
 // small, so clearing all of it is cheaper than threading an org handle through the write

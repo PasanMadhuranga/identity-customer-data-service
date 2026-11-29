@@ -279,6 +279,7 @@ type Config struct {
 	Cleanup      CleanupConfig      `yaml:"cleanup"`
 	MessageQueue MessageQueueConfig `yaml:"message_queue"`
 	Shutdown     ShutdownConfig     `yaml:"shutdown"`
+	Cache        CacheConfig        `yaml:"cache"`
 	// ApplicationIdentifierType selects how applications are identified: "app_id", as the shipped
 	// configuration sets it, or "client_id", which is also what an unset value means.
 	ApplicationIdentifierType string `yaml:"application_identifier_type"`
@@ -381,6 +382,28 @@ type IdentityResolutionConfig struct {
 // negative value is refused at start.
 type ShutdownConfig struct {
 	GracePeriodSeconds int `yaml:"grace_period_seconds"`
+}
+
+// CacheConfig sets the in-memory caches of the instance. An omitted section, or an omitted key,
+// keeps the default: every cache is used with its own default TTL. cache.Configure applies it at
+// start and refuses a value that is not valid.
+type CacheConfig struct {
+	// Enabled turns every cache off when it is false: each read then goes to the database.
+	Enabled *bool `yaml:"enabled"`
+	// Type is "inmemory", the only type, which is also what an empty value means. Each instance
+	// keeps its own entries, so another instance sees a change when the TTL of the entry ends.
+	Type string `yaml:"type"`
+	// Caches sets each cache by its name.
+	Caches map[string]CacheEntryConfig `yaml:"caches"`
+}
+
+// CacheEntryConfig sets one named cache.
+type CacheEntryConfig struct {
+	// Enabled turns the cache off when it is false.
+	Enabled *bool `yaml:"enabled"`
+	// TTLSeconds is how long an entry is used. Zero, which is also what an omitted key gives,
+	// means the default TTL of the cache. A negative value is refused at start.
+	TTLSeconds int `yaml:"ttl_seconds"`
 }
 
 // UsesAppIDIdentifier reports whether applications are identified by the app ID.

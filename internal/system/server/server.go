@@ -36,6 +36,7 @@ import (
 	_ "github.com/lib/pq"
 
 	adminConfigProvider "github.com/wso2/identity-customer-data-service/internal/admin_config/provider"
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/cors"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
@@ -139,6 +140,21 @@ func Run(cdsHome string) {
 		os.Exit(1)
 	}
 	log.GetLogger().Info(fmt.Sprintf("Shutdown grace period is %s", shutdownGrace))
+
+	// Apply the cache configuration before anything reads through a cache, so a refused value
+	// stops the server before anything runs.
+	cacheSettings, err := cache.Configure(cdsConfig.Cache)
+	if err != nil {
+		log.GetLogger().Error("Invalid cache configuration.", log.Error(err))
+		os.Exit(1)
+	}
+	for _, setting := range cacheSettings {
+		if setting.Enabled {
+			log.GetLogger().Info(fmt.Sprintf("Cache %s is enabled with a TTL of %s", setting.Name, setting.TTL))
+		} else {
+			log.GetLogger().Info(fmt.Sprintf("Cache %s is disabled", setting.Name))
+		}
+	}
 
 	// Initialize database. This creates and initializes the inbuilt database when
 	// one is configured, and must happen before the workers start since they

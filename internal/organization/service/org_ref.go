@@ -37,7 +37,7 @@ const unknownTTL = time.Minute
 
 var (
 	// unknownHandles holds the handles that the identity provider does not know.
-	unknownHandles = cache.NewCache(unknownTTL)
+	unknownHandles = cache.New("unknown_org_handles", unknownTTL)
 	// storeLocks makes sure that one request at a time stores the organization of a handle.
 	storeLocks sync.Map
 )

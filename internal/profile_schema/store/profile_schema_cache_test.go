@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -202,7 +203,7 @@ func TestInvalidateProfileSchemaCacheDropsEveryOrganization(t *testing.T) {
 }
 
 func TestCachedSchemaExpiresAfterTheTTL(t *testing.T) {
-	c := newSchemaCache(20 * time.Millisecond)
+	c := newSchemaCache(cache.NewCache(20 * time.Millisecond))
 	c.set("org", []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}, c.currentGeneration())
 	_, found := c.get("org")
 	require.True(t, found)
@@ -214,7 +215,7 @@ func TestCachedSchemaExpiresAfterTheTTL(t *testing.T) {
 }
 
 func TestAReadThatStartedBeforeAWriteDoesNotFillTheCache(t *testing.T) {
-	c := newSchemaCache(time.Minute)
+	c := newSchemaCache(cache.NewCache(time.Minute))
 	readGeneration := c.currentGeneration()
 	// The write commits and invalidates while the read still has the old rows.
 	c.invalidate("org")
@@ -226,7 +227,7 @@ func TestAReadThatStartedBeforeAWriteDoesNotFillTheCache(t *testing.T) {
 }
 
 func TestCallersCannotChangeTheCachedSchema(t *testing.T) {
-	c := newSchemaCache(time.Minute)
+	c := newSchemaCache(cache.NewCache(time.Minute))
 	loaded := []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}
 	c.set("org", loaded, c.currentGeneration())
 	loaded[0].AttributeName = "changed by the loader"

@@ -21,7 +21,6 @@ package store
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
@@ -35,7 +34,7 @@ import (
 // on admin writes and identity attribute syncs. Every write in this package invalidates the entry
 // of its organization on this instance; the TTL bounds how long another instance may serve the
 // old attributes.
-var ownedSchemaCache = newSchemaCache(constants.ProfileSchemaCacheTTL)
+var ownedSchemaCache = newSchemaCache(cache.New("profile_schema", constants.ProfileSchemaCacheTTL))
 
 type schemaCache struct {
 	entries *cache.Cache
@@ -47,8 +46,8 @@ type schemaCache struct {
 	generation uint64
 }
 
-func newSchemaCache(ttl time.Duration) *schemaCache {
-	return &schemaCache{entries: cache.NewCache(ttl)}
+func newSchemaCache(entries *cache.Cache) *schemaCache {
+	return &schemaCache{entries: entries}
 }
 
 // get returns a copy of the cached attributes of the organization. The caller may change the

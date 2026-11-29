@@ -54,7 +54,7 @@ const maxStoredCORSOriginsLength = 500
 // once per TTL, and one that has configured none is cached as such.
 var corsOrigins = &corsOriginsCache{
 	load:    store.GetCORSAllowedOrigins,
-	entries: cache.NewCache(corsOriginsCacheTTL),
+	entries: cache.New("cors_origins", corsOriginsCacheTTL),
 }
 
 type corsOriginsCache struct {
@@ -69,7 +69,7 @@ type corsOriginsCache struct {
 // middleware, remembering for a while the handles that CDS has no organization for.
 var corsOrgIDs = &corsOrgIDResolver{
 	lookup:  orgService.LookupOrganization,
-	unknown: cache.NewCache(unknownCORSHandleTTL),
+	unknown: cache.New("unknown_cors_handles", unknownCORSHandleTTL),
 }
 
 type corsOrgIDResolver struct {

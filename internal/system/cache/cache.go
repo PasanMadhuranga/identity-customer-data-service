@@ -36,6 +36,8 @@ type Cache struct {
 	items map[string]CacheItem
 	mutex sync.RWMutex
 	ttl   time.Duration
+	// disabled makes every Get miss and every Set do nothing. Configure sets it.
+	disabled bool
 	// sweepAt is the entry count that triggers a sweep of expired items on the next Set.
 	// It rises with the cache so a genuinely large working set is not swept on every write.
 	sweepAt int
@@ -57,6 +59,9 @@ func NewCache(defaultTTL time.Duration) *Cache {
 func (c *Cache) Set(key string, value interface{}) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
+	if c.disabled {
+		return
+	}
 
 	expiration := time.Now().Add(c.ttl)
 	c.items[key] = CacheItem{
@@ -95,6 +100,9 @@ func (c *Cache) sweepExpiredLocked() {
 func (c *Cache) Get(key string) (interface{}, bool) {
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
+	if c.disabled {
+		return nil, false
+	}
 
 	item, found := c.items[key]
 	if !found {
@@ -139,4 +147,22 @@ func (c *Cache) Clear() {
 
 	c.items = make(map[string]CacheItem)
 	c.sweepAt = initialSweepThreshold
+}
+
+// configure sets whether the cache is used and the TTL of new entries, and drops every entry.
+func (c *Cache) configure(enabled bool, ttl time.Duration) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.disabled = !enabled
+	c.ttl = ttl
+	c.items = make(map[string]CacheItem)
+	c.sweepAt = initialSweepThreshold
+}
+
+// settings returns whether the cache is used and the TTL of new entries.
+func (c *Cache) settings() (bool, time.Duration) {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	return !c.disabled, c.ttl
 }

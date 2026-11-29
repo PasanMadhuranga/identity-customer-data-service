@@ -40,10 +40,10 @@ const refCacheTTL = 5 * time.Minute
 
 // refs caches LookupOrganizationRef by org handle. It holds only stored organizations, so that a row
 // that another pod stores is found on the next lookup.
-var refs = cache.NewCache(refCacheTTL)
+var refs = cache.New("organization_refs", refCacheTTL)
 
 // refsByID caches LookupOrganizationRefByID by org ID, as refs does by org handle.
-var refsByID = cache.NewCache(refCacheTTL)
+var refsByID = cache.New("organization_refs", refCacheTTL)
 
 func serverError(description string, err error) error {
 	return errors2.NewServerError(errors2.ErrorMessage{

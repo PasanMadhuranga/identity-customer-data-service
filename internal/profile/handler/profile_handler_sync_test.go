@@ -40,6 +40,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/audit"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
@@ -57,6 +58,9 @@ func newSyncEnv(t *testing.T) *profileHandlerEnv {
 	conf.AuthServer.AdminUsername = syncUser
 	conf.AuthServer.AdminPassword = syncPassword
 	config.OverrideCDSRuntime(conf)
+	previous := idp.GetAdapter()
+	idp.SetAdapter(wso2ISClaimsIDP{previous})
+	t.Cleanup(func() { idp.SetAdapter(previous) })
 	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(context.Background(),
 		[]schemaModel.ProfileSchemaAttribute{{
 			AttributeID:   "attr-email",
@@ -67,6 +71,13 @@ func newSyncEnv(t *testing.T) *profileHandlerEnv {
 			Mutability:    constants.MutabilityReadWrite,
 		}}, constants.IdentityAttributes, env.orgID))
 	return env
+}
+
+// wso2ISClaimsIDP is the test identity provider with the claims of WSO2 IS, which the sync events carry.
+type wso2ISClaimsIDP struct{ idp.Adapter }
+
+func (wso2ISClaimsIDP) KeepsClaim(localClaimURI string) bool {
+	return (&idp.WSO2ISAdapter{}).KeepsClaim(localClaimURI)
 }
 
 func (e *profileHandlerEnv) sync(t *testing.T, authorization string,
@@ -188,6 +199,67 @@ func TestUpdateUserClaimsUpdatesTheIdentityAttributes(t *testing.T) {
 		require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
 		assert.Equal(t, event+"@b.c", env.findUser(t, "u-1").IdentityAttributes["email"])
 	}
+}
+
+// The user ID, the meta claims and, by default, the identity claims of the identity server are not identity
+// attributes.
+func TestSyncLeavesOutTheClaimsThatAreNotIdentityAttributes(t *testing.T) {
+	env := newSyncEnv(t)
+	claims := map[string]interface{}{"claims": map[string]interface{}{
+		"http://wso2.org/claims/email":                  "a@b.c",
+		"http://wso2.org/claims/userid":                 "u-1",
+		"http://wso2.org/claims/created":                "2026-11-01T00:00:00Z",
+		"http://wso2.org/claims/identity/accountLocked": "false",
+	}}
+
+	recorder := env.sync(t, adminAuthorization(), env.event(constants.AddUserEvent, "u-1", claims))
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	profile := env.findUser(t, "u-1")
+	require.NotNil(t, profile)
+	assert.Equal(t, map[string]interface{}{"email": "a@b.c"}, profile.IdentityAttributes)
+
+	// An update of only the identity claims, as on every login, changes nothing.
+	lastLogin := map[string]interface{}{"claims": map[string]interface{}{
+		"http://wso2.org/claims/identity/lastLoginTime": "1764460800000",
+	}}
+	updated := env.sync(t, adminAuthorization(), env.event(constants.UpdateUserClaimsEvent, "u-1", lastLogin))
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	assert.Equal(t, map[string]interface{}{"email": "a@b.c"}, env.findUser(t, "u-1").IdentityAttributes)
+}
+
+// With idp.include_identity_claims, an identity claim in the schema is an identity attribute. Once it leaves the
+// schema, the next update drops its stored value instead of failing.
+func TestSyncDropsTheStoredValueOfAnIdentityAttributeThatLeftTheSchema(t *testing.T) {
+	env := newSyncEnv(t)
+	conf := config.GetCDSRuntime().Config
+	conf.IDP.IncludeIdentityClaims = true
+	config.OverrideCDSRuntime(conf)
+	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(context.Background(),
+		[]schemaModel.ProfileSchemaAttribute{{
+			AttributeID:   "attr-locked",
+			AttributeName: "identity_attributes.accountLocked",
+			Scope:         constants.IdentityAttributes,
+			ValueType:     constants.StringDataType,
+			MergeStrategy: "overwrite",
+			Mutability:    constants.MutabilityReadWrite,
+		}}, constants.IdentityAttributes, env.orgID))
+	added := env.sync(t, adminAuthorization(), env.event(constants.AddUserEvent, "u-1",
+		map[string]interface{}{"claims": map[string]interface{}{
+			"http://wso2.org/claims/email":                  "a@b.c",
+			"http://wso2.org/claims/identity/accountLocked": "false",
+		}}))
+	require.Equal(t, http.StatusOK, added.Code, added.Body.String())
+	require.Equal(t, "false", env.findUser(t, "u-1").IdentityAttributes["accountLocked"])
+
+	conf.IDP.IncludeIdentityClaims = false
+	config.OverrideCDSRuntime(conf)
+	require.NoError(t, schemaStore.DeleteProfileSchemaAttributeByID(context.Background(), env.orgID, "attr-locked"))
+	updated := env.sync(t, adminAuthorization(), env.event(constants.UpdateUserClaimsEvent, "u-1",
+		emailClaim("new@b.c")))
+
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	assert.Equal(t, map[string]interface{}{"email": "new@b.c"}, env.findUser(t, "u-1").IdentityAttributes)
 }
 
 func TestDeleteUserDeletesTheirProfile(t *testing.T) {

@@ -994,7 +994,8 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	// that the branch resolves and changes.
 	audit.SetTargetID(ctx, profileID)
 	audit.AddDetail(ctx, "sync_event", profileSync.Event)
-	identityClaims := profileSync.Claims
+	// Only the claims the identity provider adapter keeps become identity attributes.
+	identityClaims := idp.KeptIdentityClaims(profileSync.Claims)
 	orgHandle := profileSync.OrgHandle
 
 	if orgHandle == "" {
@@ -1152,6 +1153,12 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 
 	if profileSync.Event == constants.UpdateUserClaimsEvent || profileSync.Event == constants.UpdateUserClaimEvent {
 		if profileSync.UserID != "" {
+			if len(identityClaims) == 0 {
+				// The event changed only claims that are not identity attributes.
+				logger.Debug("No identity attributes to update for the user.",
+					log.String(log.KeyUserID, profileSync.UserID))
+				return
+			}
 			existingProfile, err = profilesService.FindProfileByUserID(ctx, profileSync.UserID, org.ID)
 			if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) {
 				utils.HandleError(writer, err)
@@ -1661,7 +1668,7 @@ func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[
 		logger.Warn("The identity provider has no such user." + notCreated)
 		return nil, userNotFound
 	}
-	return claims, userFetched
+	return idp.KeptIdentityClaims(claims), userFetched
 }
 
 // withIdentityClaims sets the identity claims over the identity attributes, each under the last segment of

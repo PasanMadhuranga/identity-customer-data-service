@@ -87,6 +87,13 @@ type ProfilePatchRequest struct {
 	ApplicationData    map[string]any `json:"application_data,omitempty"`
 }
 
+// ProfileUpdateRequest is the request body of PUT /profiles/{profileId}.
+type ProfileUpdateRequest struct {
+	IdentityAttributes map[string]any `json:"identity_attributes,omitempty"`
+	Traits             map[string]any `json:"traits,omitempty"`
+	ApplicationData    map[string]any `json:"application_data"`
+}
+
 // ProfileRequest is the service input for creating or updating a profile. Only internal callers, such as the
 // identity server sync and authentication events, set UserID.
 type ProfileRequest struct {

@@ -80,6 +80,8 @@ type ProfilesServiceInterface interface {
 		profileID string, orgID string, consents []profileModel.ConsentRecord) error
 	PatchProfile(ctx context.Context,
 		profileID string, orgID string, patch profileModel.ProfilePatchRequest) (*profileModel.ProfileResponse, error)
+	ReplaceProfile(ctx context.Context,
+		profileID string, orgID string, update profileModel.ProfileUpdateRequest) (*profileModel.ProfileResponse, error)
 	GetProfileCookieByProfileID(ctx context.Context, profileID string) (*profileModel.ProfileCookie, error)
 	GetProfileCookieByID(ctx context.Context, cookie string, orgID string) (*profileModel.ProfileCookie, error)
 	CreateProfileCookie(ctx context.Context, profileID string) (*profileModel.ProfileCookie, error)
@@ -821,6 +823,28 @@ func (ps *ProfilesService) UpdateProfile(ctx context.Context,
 	return ps.writeProfile(ctx, profileID, orgID,
 		func(*profileModel.Profile) (profileModel.ProfileRequest, error) {
 			return updatedProfile, nil
+		})
+}
+
+// ReplaceProfile replaces the data of a profile, or of its master when it has been merged, with the data an
+// application sends, as UpdateProfile does for the internal callers.
+func (ps *ProfilesService) ReplaceProfile(ctx context.Context,
+	profileID string, orgID string, update profileModel.ProfileUpdateRequest) (*profileModel.ProfileResponse, error) {
+	return ps.writeProfile(ctx, profileID, orgID,
+		func(target *profileModel.Profile) (profileModel.ProfileRequest, error) {
+			identityAttributes := update.IdentityAttributes
+			if target.UserID != "" {
+				if len(update.IdentityAttributes) > 0 {
+					return profileModel.ProfileRequest{}, identityAttributesReadOnlyError()
+				}
+				identityAttributes = target.IdentityAttributes
+			}
+			return profileModel.ProfileRequest{
+				UserID:             target.UserID,
+				IdentityAttributes: identityAttributes,
+				Traits:             update.Traits,
+				ApplicationData:    update.ApplicationData,
+			}, nil
 		})
 }
 

@@ -681,8 +681,11 @@ func (ph *ProfileHandler) UpdateProfile(writer http.ResponseWriter, request *htt
 		return
 	}
 
-	var profile model.ProfileRequest
-	err = json.NewDecoder(request.Body).Decode(&profile)
+	// The body has no user ID, and a field it does not define, such as user_id, is refused.
+	var profile model.ProfileUpdateRequest
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(&profile)
 	if err != nil {
 		clientError := errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.UpdateProfile.Code,
@@ -706,7 +709,7 @@ func (ph *ProfileHandler) UpdateProfile(writer http.ResponseWriter, request *htt
 	profilesProvider := provider.NewProfilesProvider()
 	profilesService := profilesProvider.GetProfilesService()
 
-	_, err = profilesService.UpdateProfile(ctx, profileID, org.ID, profile)
+	_, err = profilesService.ReplaceProfile(ctx, profileID, org.ID, profile)
 	if err != nil {
 		utils.HandleError(writer, err)
 		return

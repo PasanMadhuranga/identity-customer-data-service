@@ -49,13 +49,20 @@ func (e *profileHandlerEnv) stored(t *testing.T, profileID string) *model.Profil
 	return profile
 }
 
-// createLinkedProfile stores a profile of the user with an email from the identity provider.
-func (e *profileHandlerEnv) createLinkedProfile(t *testing.T, userID, email, city string) *model.ProfileResponse {
+// The user, email and city of the profile that createLinkedProfile stores.
+const (
+	linkedUserID = "u-1"
+	linkedEmail  = "a@b.c"
+	linkedCity   = "Colombo"
+)
+
+// createLinkedProfile stores a profile of linkedUserID with an email from the identity provider.
+func (e *profileHandlerEnv) createLinkedProfile(t *testing.T) *model.ProfileResponse {
 	t.Helper()
 	created, err := e.svc.CreateProfile(e.ctx, model.ProfileRequest{
-		UserID:             userID,
-		IdentityAttributes: map[string]interface{}{"email": email},
-		Traits:             map[string]interface{}{"city": city},
+		UserID:             linkedUserID,
+		IdentityAttributes: map[string]interface{}{"email": linkedEmail},
+		Traits:             map[string]interface{}{"city": linkedCity},
 	}, e.orgID)
 	require.NoError(t, err)
 	return created
@@ -65,7 +72,7 @@ func (e *profileHandlerEnv) createLinkedProfile(t *testing.T, userID, email, cit
 func TestUpdateProfileRefusesAUserID(t *testing.T) {
 	env := newPutEnv(t)
 	anonymous := env.createProfile(t, "Kandy")
-	linked := env.createLinkedProfile(t, "u-1", "a@b.c", "Colombo")
+	linked := env.createLinkedProfile(t)
 
 	for name, attempt := range map[string]struct{ profileID, body, wantUserID string }{
 		"setting the user of another profile": {anonymous.ProfileID,
@@ -89,7 +96,7 @@ func TestUpdateProfileRefusesAUserID(t *testing.T) {
 // The identity attributes of a profile linked to a user come from the identity provider, as with PATCH.
 func TestUpdateProfileRefusesTheIdentityAttributesOfALinkedProfile(t *testing.T) {
 	env := newPutEnv(t)
-	linked := env.createLinkedProfile(t, "u-1", "a@b.c", "Colombo")
+	linked := env.createLinkedProfile(t)
 
 	recorder := env.put(t, linked.ProfileID, `{"identity_attributes":{"email":"x@y.z"},"traits":{"city":"Galle"}}`)
 
@@ -103,7 +110,7 @@ func TestUpdateProfileRefusesTheIdentityAttributesOfALinkedProfile(t *testing.T)
 // A PUT that leaves out the identity attributes of a linked profile keeps them, and keeps its user.
 func TestUpdateProfileKeepsTheUserAndIdentityAttributesOfALinkedProfile(t *testing.T) {
 	env := newPutEnv(t)
-	linked := env.createLinkedProfile(t, "u-1", "a@b.c", "Colombo")
+	linked := env.createLinkedProfile(t)
 
 	for name, body := range map[string]string{
 		"no identity attributes":          `{"traits":{"city":"Galle"}}`,
@@ -138,7 +145,7 @@ func TestUpdateProfileReplacesTheIdentityAttributesOfAnAnonymousProfile(t *testi
 // A PUT of a merged profile writes its master, and keeps the user and the identity attributes of the master.
 func TestUpdateProfileOfAMergedProfileKeepsTheUserOfItsMaster(t *testing.T) {
 	env := newPutEnv(t)
-	master := env.createLinkedProfile(t, "u-1", "a@b.c", "Colombo")
+	master := env.createLinkedProfile(t)
 	child := env.createProfile(t, "Kandy")
 	env.mergeInto(t, master, child)
 

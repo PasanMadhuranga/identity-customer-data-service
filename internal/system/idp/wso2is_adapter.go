@@ -40,6 +40,7 @@ type WSO2ISAdapter struct {
 var (
 	_ ServiceCredentialsVerifier = (*WSO2ISAdapter)(nil)
 	_ TokenIntrospector          = (*WSO2ISAdapter)(nil)
+	_ UserClaimsFetcher          = (*WSO2ISAdapter)(nil)
 	_ SigningKeyPublisher        = (*WSO2ISAdapter)(nil)
 )
 
@@ -152,6 +153,12 @@ func (a *WSO2ISAdapter) GetOrganization(_ context.Context, primaryHandle, orgID 
 	}
 	result := toOrganization(org)
 	return &result, nil
+}
+
+// FetchUserClaims reads the user over SCIM and maps the attributes to claims.
+func (a *WSO2ISAdapter) FetchUserClaims(ctx context.Context, primaryHandle, userID string) (map[string]interface{},
+	bool, error) {
+	return a.client.GetUserClaims(ctx, primaryHandle, userID)
 }
 
 // IdentityAttributeSourceHandle returns the handle of the primary organization. In IS, a sub

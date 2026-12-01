@@ -114,6 +114,11 @@ var (
 		Message: "Error while persisting the service credentials of the organization.",
 	}
 
+	GetUserClaimsFailed = ErrorMessage{
+		Code:    errorPrefix + "15116",
+		Message: "Error while fetching the attributes of a user from the identity server.",
+	}
+
 	AddUnificationRule = ErrorMessage{
 		Code:    errorPrefix + "15201",
 		Message: "Error while adding unification rules.",

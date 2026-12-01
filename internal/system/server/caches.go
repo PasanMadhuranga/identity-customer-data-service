@@ -24,6 +24,7 @@ import (
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/client"
 	rulesStore "github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
 
@@ -34,4 +35,5 @@ func InitializeCaches(cm cache.CacheManagerInterface) {
 	orgService.InitializeCache(cm)
 	schemaStore.InitializeCache(cm)
 	rulesStore.InitializeCache(cm)
+	client.InitializeCache(cm)
 }

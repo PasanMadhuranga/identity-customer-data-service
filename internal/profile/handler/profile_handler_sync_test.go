@@ -203,6 +203,8 @@ func TestDeleteUserDeletesTheirProfile(t *testing.T) {
 
 func TestAuthenticationSuccessAttachesTheUserToTheAnonymousProfile(t *testing.T) {
 	env := newSyncEnv(t)
+	env.addIdentityAttribute(t, "username")
+	installUserClaimsIDP(t, &userClaimsIDP{claims: idpClaims("idp@b.c"), found: true})
 	anonymous := env.createProfile(t, "Colombo")
 	cookieID := env.createCookie(t, anonymous.ProfileID, true)
 

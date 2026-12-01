@@ -38,6 +38,8 @@ type userClaimsIDP struct {
 	claims map[string]interface{}
 	found  bool
 	err    error
+	// onFetch, when set, runs during each fetch.
+	onFetch func()
 	// calls holds the primary organization and the user of every fetch.
 	calls [][2]string
 }
@@ -45,6 +47,9 @@ type userClaimsIDP struct {
 func (f *userClaimsIDP) FetchUserClaims(_ context.Context, primaryHandle, userID string) (map[string]interface{},
 	bool, error) {
 	f.calls = append(f.calls, [2]string{primaryHandle, userID})
+	if f.onFetch != nil {
+		f.onFetch()
+	}
 	return f.claims, f.found, f.err
 }
 
@@ -66,7 +71,7 @@ func idpClaims(email string) map[string]interface{} {
 
 func TestAuthenticationSuccessMakesTheAnonymousProfilePermanentWithTheFetchedAttributes(t *testing.T) {
 	env := newSyncEnv(t)
-	env.addIdentityAttribute(t, "username")
+	env.addUsernameAttribute(t)
 	fake := &userClaimsIDP{claims: idpClaims("idp@b.c"), found: true}
 	installUserClaimsIDP(t, fake)
 	anonymous := env.createProfile(t, "Colombo")
@@ -135,7 +140,7 @@ func TestAuthenticationSuccessFetchesNothingForAUserWithAPermanentProfile(t *tes
 
 func TestUpdateUserClaimsCreatesThePermanentProfileWithTheFetchedAttributes(t *testing.T) {
 	env := newSyncEnv(t)
-	env.addIdentityAttribute(t, "username")
+	env.addUsernameAttribute(t)
 	fake := &userClaimsIDP{claims: idpClaims("old@b.c"), found: true}
 	installUserClaimsIDP(t, fake)
 
@@ -180,9 +185,10 @@ func TestUpdateUserClaimsFetchesNothingForAUserWithAPermanentProfile(t *testing.
 	assert.Equal(t, "new@b.c", env.findUser(t, "u-1").IdentityAttributes["email"])
 }
 
-// addIdentityAttribute adds a string identity attribute to the profile schema.
-func (e *profileHandlerEnv) addIdentityAttribute(t *testing.T, name string) {
+// addUsernameAttribute adds the string identity attribute username to the profile schema.
+func (e *profileHandlerEnv) addUsernameAttribute(t *testing.T) {
 	t.Helper()
+	const name = "username"
 	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(context.Background(),
 		[]schemaModel.ProfileSchemaAttribute{{
 			AttributeID:   "attr-" + name,

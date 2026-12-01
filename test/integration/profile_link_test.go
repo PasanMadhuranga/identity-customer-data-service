@@ -46,12 +46,24 @@ import (
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/services"
 	systemUtils "github.com/wso2/identity-customer-data-service/internal/system/utils"
 	"github.com/wso2/identity-customer-data-service/test/integration/utils"
 )
 
 const linkTestScope = "internal_cds_profile_link"
+
+// linkTestIDP is the identity provider of the link tests. It has the users in users, and gives their claims.
+type linkTestIDP struct {
+	idp.Adapter
+	users map[string]map[string]interface{}
+}
+
+func (p *linkTestIDP) FetchUserClaims(_ context.Context, _, userID string) (map[string]interface{}, bool, error) {
+	claims, found := p.users[userID]
+	return claims, found, nil
+}
 
 func Test_ProfileLink(t *testing.T) {
 	org := setup.TestOrg(t, fmt.Sprintf("carbon.super-link-%d", time.Now().UnixNano()))
@@ -62,6 +74,10 @@ func Test_ProfileLink(t *testing.T) {
 	defer restoreConfig()
 
 	router := newLinkRouter()
+
+	identityProvider := &linkTestIDP{Adapter: idp.GetAdapter(), users: map[string]map[string]interface{}{}}
+	idp.SetAdapter(identityProvider)
+	defer idp.SetAdapter(identityProvider.Adapter)
 
 	t.Run("PreRequisite_EnableCDSAndAddSchema", func(t *testing.T) {
 		err := adminConfigStore.UpdateAdminConfig(context.Background(), adminConfigModel.AdminConfig{
@@ -119,7 +135,26 @@ func Test_ProfileLink(t *testing.T) {
 		require.Equal(t, userID, linked.UserID)
 	})
 
-	t.Run("Link_UserId_Without_Permanent_Profile_Is_Rejected", func(t *testing.T) {
+	t.Run("Link_UserId_Without_Permanent_Profile_Makes_The_Profile_Permanent", func(t *testing.T) {
+		userID := "user-" + uuid.New().String()
+		identityProvider.users[userID] = map[string]interface{}{}
+		anonymous, err := profileSvc.CreateProfile(context.Background(), profileModel.ProfileRequest{
+			IdentityAttributes: map[string]interface{}{"email": []interface{}{"anon-7@wso2.com"}},
+		}, org.ID)
+		require.NoError(t, err)
+
+		status, body := doLink(t, router, org.Handle, linkBody(anonymous.ProfileID, userID))
+		require.Equal(t, http.StatusOK, status, string(body))
+
+		linked, err := profileSvc.GetProfile(context.Background(), anonymous.ProfileID, org.ID)
+		require.NoError(t, err)
+		require.Equal(t, userID, linked.UserID)
+		permanent, err := profileSvc.FindProfileByUserID(context.Background(), userID, org.ID)
+		require.NoError(t, err)
+		require.Equal(t, anonymous.ProfileID, permanent.ProfileID, "the anonymous profile is the permanent one")
+	})
+
+	t.Run("Link_UserId_Unknown_To_The_Identity_Provider_Is_Not_Found", func(t *testing.T) {
 		anonymous, err := profileSvc.CreateProfile(context.Background(), profileModel.ProfileRequest{
 			IdentityAttributes: map[string]interface{}{"email": []interface{}{"anon-6@wso2.com"}},
 		}, org.ID)

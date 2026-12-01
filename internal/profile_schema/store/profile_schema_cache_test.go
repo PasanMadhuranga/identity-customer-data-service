@@ -32,6 +32,7 @@ import (
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -55,12 +56,27 @@ func newCacheEnv(t *testing.T) *cacheEnv {
 	testDB, err := setup.SetupTestSQLite()
 	require.NoError(t, err)
 	provider.SetTestDB(testDB.DB, database.TypeSQLite)
+	InitializeCache(newCacheManager(t))
 	t.Cleanup(func() {
+		ownedSchemaCache = newSchemaCache(cache.Disabled[[]model.ProfileSchemaAttribute](profileSchemaCacheName))
 		provider.SetTestDB(nil, "")
 		testDB.Terminate()
 	})
 	return &cacheEnv{ctx: context.Background(), db: testDB.DB,
 		orgID: fmt.Sprintf("schema-cache-org-%d", cacheOrgCounter.Add(1))}
+}
+
+func newCacheManager(t *testing.T) cache.CacheManagerInterface {
+	t.Helper()
+	cm, err := cache.Initialize(config.CacheConfig{})
+	require.NoError(t, err)
+	return cm
+}
+
+// newTestSchemaCache returns a schema cache that is not shared with the store, with the TTL.
+func newTestSchemaCache(t *testing.T, ttl time.Duration) *schemaCache {
+	t.Helper()
+	return newSchemaCache(cache.GetCache[[]model.ProfileSchemaAttribute](newCacheManager(t), "test", ttl))
 }
 
 // insertDirectly writes a traits attribute without the store, so that the cache is not
@@ -185,10 +201,11 @@ func TestAFailedWriteStillInvalidatesTheCachedSchema(t *testing.T) {
 
 func TestAnUnknownOrganizationIsNotCached(t *testing.T) {
 	env := newCacheEnv(t)
-	before := ownedSchemaCache.entries.Len()
+	require.Empty(t, env.names(t, ""))
 
-	assert.Empty(t, env.names(t, ""))
-	assert.Equal(t, before, ownedSchemaCache.entries.Len())
+	env.insertDirectly(t, "", "traits.city")
+
+	assert.Equal(t, []string{"traits.city"}, env.names(t, ""), "the empty result must not be cached")
 }
 
 func TestInvalidateProfileSchemaCacheDropsEveryOrganization(t *testing.T) {
@@ -204,7 +221,7 @@ func TestInvalidateProfileSchemaCacheDropsEveryOrganization(t *testing.T) {
 
 func TestCachedSchemaExpiresAfterTheTTL(t *testing.T) {
 	ctx := context.Background()
-	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](20 * time.Millisecond))
+	c := newTestSchemaCache(t, 20*time.Millisecond)
 	c.set(ctx, "org", []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}, c.currentGeneration())
 	_, found := c.get(ctx, "org")
 	require.True(t, found)
@@ -217,7 +234,7 @@ func TestCachedSchemaExpiresAfterTheTTL(t *testing.T) {
 
 func TestAReadThatStartedBeforeAWriteDoesNotFillTheCache(t *testing.T) {
 	ctx := context.Background()
-	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](time.Minute))
+	c := newTestSchemaCache(t, time.Minute)
 	readGeneration := c.currentGeneration()
 	// The write commits and invalidates while the read still has the old rows.
 	c.invalidate(ctx, "org")
@@ -230,7 +247,7 @@ func TestAReadThatStartedBeforeAWriteDoesNotFillTheCache(t *testing.T) {
 
 func TestCallersCannotChangeTheCachedSchema(t *testing.T) {
 	ctx := context.Background()
-	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](time.Minute))
+	c := newTestSchemaCache(t, time.Minute)
 	loaded := []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}
 	c.set(ctx, "org", loaded, c.currentGeneration())
 	loaded[0].AttributeName = "changed by the loader"

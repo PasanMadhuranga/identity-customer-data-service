@@ -459,15 +459,24 @@ func GetProfilesByIDs(ctx context.Context, profileIDs []string) ([]model.Profile
 
 // rarityCache memoises value frequencies. Frequencies move slowly and are only used to
 // pick a band, so a short TTL keeps the scoring path off the database for hot values
-// without letting a genuinely spreading value stay classified as rare.
-var rarityCache = cache.New[int]("value_rarity", constants.RarityLookupCacheTTL)
+// without letting a genuinely spreading value stay classified as rare. It keeps nothing until
+// InitializeCache runs.
+var rarityCache = cache.Disabled[int](valueRarityCacheName)
+
+// valueRarityCacheName is the name of the cache in the cache section of the configuration.
+const valueRarityCacheName = "value_rarity"
+
+// InitializeCache gets the rarity cache from the cache manager. The server calls it at start.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	rarityCache = cache.GetCache[int](cm, valueRarityCacheName, constants.RarityLookupCacheTTL)
+}
 
 // CountProfilesByBlockingKey reports how many profiles in the org already carry the given
 // exact blocking key — that is, how common the value is within the tenant.
 func CountProfilesByBlockingKey(ctx context.Context, orgID, attributeName, keyValue string) (int, error) {
 	logger := log.GetLogger()
 
-	cacheKey := orgID + "|" + attributeName + "|" + keyValue
+	cacheKey := cache.CacheKey{Key: orgID + "|" + attributeName + "|" + keyValue}
 	if count, found := rarityCache.Get(ctx, cacheKey); found {
 		return count, nil
 	}
@@ -502,6 +511,6 @@ func CountProfilesByBlockingKey(ctx context.Context, orgID, attributeName, keyVa
 		}
 	}
 
-	rarityCache.Set(ctx, cacheKey, count)
+	_ = rarityCache.Set(ctx, cacheKey, count)
 	return count, nil
 }

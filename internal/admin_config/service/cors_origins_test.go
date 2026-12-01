@@ -29,6 +29,7 @@ import (
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
@@ -158,12 +159,21 @@ func (l *countingLoader) load(_ context.Context, orgID string) ([]string, error)
 	return l.origins[orgID], nil
 }
 
+func newTestCacheManager(t *testing.T) cache.CacheManagerInterface {
+	t.Helper()
+	cm, err := cache.Initialize(config.CacheConfig{})
+	if err != nil {
+		t.Fatalf("failed to make the cache manager: %v", err)
+	}
+	return cm
+}
+
 func newTestCORSOriginsCache(t *testing.T, loader *countingLoader, ttl time.Duration) *corsOriginsCache {
 	t.Helper()
 	if err := log.Init("ERROR"); err != nil {
 		t.Fatalf("failed to set up the logger: %v", err)
 	}
-	return &corsOriginsCache{load: loader.load, entries: cache.NewStandalone[[]string](ttl)}
+	return &corsOriginsCache{load: loader.load, entries: cache.GetCache[[]string](newTestCacheManager(t), "test", ttl)}
 }
 
 // Each organization is read once per TTL, including one that has configured no origins.
@@ -279,7 +289,8 @@ func newTestCORSOrgIDResolver(t *testing.T, lookup *countingOrgLookup) *corsOrgI
 	if err := log.Init("ERROR"); err != nil {
 		t.Fatalf("failed to set up the logger: %v", err)
 	}
-	return &corsOrgIDResolver{lookup: lookup.lookup, unknown: cache.NewStandalone[bool](time.Hour)}
+	return &corsOrgIDResolver{lookup: lookup.lookup,
+		unknown: cache.GetCache[bool](newTestCacheManager(t), "test", time.Hour)}
 }
 
 // A handle CDS has no organization for, as an unauthenticated preflight may carry, is read once

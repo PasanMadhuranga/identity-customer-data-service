@@ -51,37 +51,51 @@ const maxStoredCORSOriginsLength = 500
 
 // corsOrigins caches the configured origins of each organization that receives requests. The
 // CORS middleware consults it on every request, preflight included, so an organization is read
-// once per TTL, and one that has configured none is cached as such.
+// once per TTL, and one that has configured none is cached as such. It keeps nothing until
+// InitializeCache runs.
 var corsOrigins = &corsOriginsCache{
 	load:    store.GetCORSAllowedOrigins,
-	entries: cache.New[[]string]("cors_origins", corsOriginsCacheTTL),
+	entries: cache.Disabled[[]string](corsOriginsCacheName),
+}
+
+// The names of the caches in the cache section of the configuration.
+const (
+	corsOriginsCacheName        = "cors_origins"
+	unknownCORSHandlesCacheName = "unknown_cors_handles"
+)
+
+// InitializeCache gets the CORS caches from the cache manager. The server calls it at start.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	corsOrigins.entries = cache.GetCache[[]string](cm, corsOriginsCacheName, corsOriginsCacheTTL)
+	corsOrgIDs.unknown = cache.GetCache[bool](cm, unknownCORSHandlesCacheName, unknownCORSHandleTTL)
 }
 
 type corsOriginsCache struct {
 	load    func(ctx context.Context, orgId string) ([]string, error)
-	entries *cache.Cache[[]string]
+	entries cache.CacheInterface[[]string]
 	// generation counts updates, so that a read that started before an update committed is
 	// not cached over it.
 	generation atomic.Uint64
 }
 
 // corsOrgIDs resolves the handle in the path of a request to an org ID for the CORS
-// middleware, remembering for a while the handles that CDS has no organization for.
+// middleware, remembering for a while the handles that CDS has no organization for. It keeps
+// nothing until InitializeCache runs.
 var corsOrgIDs = &corsOrgIDResolver{
 	lookup:  orgService.LookupOrganization,
-	unknown: cache.New[bool]("unknown_cors_handles", unknownCORSHandleTTL),
+	unknown: cache.Disabled[bool](unknownCORSHandlesCacheName),
 }
 
 type corsOrgIDResolver struct {
 	lookup  func(ctx context.Context, orgHandle string) (orgModel.Ref, bool, error)
-	unknown *cache.Cache[bool]
+	unknown cache.CacheInterface[bool]
 }
 
 // resolve returns the org ID of the handle. found is false when CDS has no organization for it.
 // It neither stores the organization nor asks the identity provider, as the request is not
 // authenticated yet.
 func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (string, bool, error) {
-	if _, unknown := r.unknown.Get(ctx, orgHandle); unknown {
+	if _, unknown := r.unknown.Get(ctx, cache.CacheKey{Key: orgHandle}); unknown {
 		return "", false, nil
 	}
 	ref, found, err := r.lookup(ctx, orgHandle)
@@ -89,7 +103,7 @@ func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (stri
 		return "", false, err
 	}
 	if !found {
-		r.unknown.Set(ctx, orgHandle, true)
+		_ = r.unknown.Set(ctx, cache.CacheKey{Key: orgHandle}, true)
 		return "", false, nil
 	}
 	return ref.ID, true, nil
@@ -98,12 +112,12 @@ func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (stri
 // forget drops the handle from the unknown ones, so that an organization that has just been
 // stored is resolved at once.
 func (r *corsOrgIDResolver) forget(ctx context.Context, orgHandle string) {
-	r.unknown.Delete(ctx, orgHandle)
+	_ = r.unknown.Delete(ctx, cache.CacheKey{Key: orgHandle})
 }
 
 // get returns the origins the organization has configured, or nil if it has none.
 func (c *corsOriginsCache) get(ctx context.Context, orgID string) ([]string, error) {
-	if origins, ok := c.entries.Get(ctx, orgID); ok {
+	if origins, ok := c.entries.Get(ctx, cache.CacheKey{Key: orgID}); ok {
 		return origins, nil
 	}
 	generation := c.generation.Load()
@@ -112,7 +126,7 @@ func (c *corsOriginsCache) get(ctx context.Context, orgID string) ([]string, err
 		return nil, err
 	}
 	if c.generation.Load() == generation {
-		c.entries.Set(ctx, orgID, origins)
+		_ = c.entries.Set(ctx, cache.CacheKey{Key: orgID}, origins)
 	}
 	return origins, nil
 }
@@ -121,7 +135,7 @@ func (c *corsOriginsCache) get(ctx context.Context, orgID string) ([]string, err
 // update at once.
 func (c *corsOriginsCache) invalidate(ctx context.Context, orgID string) {
 	c.generation.Add(1)
-	c.entries.Delete(ctx, orgID)
+	_ = c.entries.Delete(ctx, cache.CacheKey{Key: orgID})
 }
 
 // normalizeOrigin lower-cases the scheme and host of an origin so that comparison against

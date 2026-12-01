@@ -81,22 +81,31 @@ func AddUnificationRule(ctx context.Context, rule model.UnificationRule, orgID s
 // worth resolving, once in the worker that resolves it — and rules change perhaps a few
 // times a year. The TTL is a backstop rather than the mechanism: a write on this instance
 // invalidates immediately, and the TTL bounds how long another instance can serve a stale
-// set after a rule changes elsewhere.
-var rulesCache = cache.New[[]model.UnificationRule]("unification_rules", constants.UnificationRulesCacheTTL)
+// set after a rule changes elsewhere. It keeps nothing until InitializeCache runs.
+var rulesCache = cache.Disabled[[]model.UnificationRule](unificationRulesCacheName)
+
+// unificationRulesCacheName is the name of the cache in the cache section of the configuration.
+const unificationRulesCacheName = "unification_rules"
+
+// InitializeCache gets the rules cache from the cache manager. The server calls it at start.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	rulesCache = cache.GetCache[[]model.UnificationRule](cm, unificationRulesCacheName,
+		constants.UnificationRulesCacheTTL)
+}
 
 // invalidateRulesCache drops every cached rule set. Rule writes are rare and the cache is
 // small, so clearing all of it is cheaper than threading an org handle through the write
 // paths that only carry a rule id. It runs after the write, so it does not use the cancellation
 // of the request: a request that ends must still drop the old rules.
 func invalidateRulesCache(ctx context.Context) {
-	rulesCache.Clear(context.WithoutCancel(ctx))
+	_ = rulesCache.Clear(context.WithoutCancel(ctx))
 }
 
 // GetUnificationRules returns the organization's unification rules and caches them per organization.
 func GetUnificationRules(ctx context.Context, orgID string) ([]model.UnificationRule, error) {
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
-	if rules, found := rulesCache.Get(ctx, orgID); found {
+	if rules, found := rulesCache.Get(ctx, cache.CacheKey{Key: orgID}); found {
 		return rules, nil
 	}
 
@@ -135,7 +144,7 @@ func GetUnificationRules(ctx context.Context, orgID string) ([]model.Unification
 		rules = append(rules, scanUnificationRule(row))
 	}
 
-	rulesCache.Set(ctx, orgID, rules)
+	_ = rulesCache.Set(ctx, cache.CacheKey{Key: orgID}, rules)
 
 	logger.Debug(fmt.Sprintf("Successfully fetched all unification rules for organization: %s", orgID))
 	return rules, nil

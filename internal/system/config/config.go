@@ -384,16 +384,17 @@ type ShutdownConfig struct {
 	GracePeriodSeconds int `yaml:"grace_period_seconds"`
 }
 
-// CacheConfig sets the in-memory caches of the instance. An omitted section, or an omitted key,
-// keeps the default: every cache is used with its own default TTL. cache.Configure applies it at
-// start and refuses a value that is not valid.
+// CacheConfig is the cache section of the deployment configuration. An omitted section or key
+// keeps the default. cache.Initialize reads it at start and refuses a value that is not valid.
 type CacheConfig struct {
 	// Enabled turns every cache off when it is false: each read then goes to the database.
 	Enabled *bool `yaml:"enabled"`
-	// Type is "inmemory", the only type, which is also what an empty value means. Each instance
-	// keeps its own entries, so another instance sees a change when the TTL of the entry ends.
+	// Type is "inmemory", the only type, which is also what an empty value means.
 	Type string `yaml:"type"`
-	// Caches sets each cache by its name.
+	// Size is the maximum number of entries of each cache. Zero means the default size. A
+	// negative value is refused at start.
+	Size int `yaml:"size"`
+	// Caches sets each cache by its name. A name that no cache uses is ignored.
 	Caches map[string]CacheEntryConfig `yaml:"caches"`
 }
 
@@ -404,6 +405,9 @@ type CacheEntryConfig struct {
 	// TTLSeconds is how long an entry is used. Zero, which is also what an omitted key gives,
 	// means the default TTL of the cache. A negative value is refused at start.
 	TTLSeconds int `yaml:"ttl_seconds"`
+	// Size is the maximum number of entries of the cache. Zero means the size of the section.
+	// A negative value is refused at start.
+	Size int `yaml:"size"`
 }
 
 // UsesAppIDIdentifier reports whether applications are identified by the app ID.

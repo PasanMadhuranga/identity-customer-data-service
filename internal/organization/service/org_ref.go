@@ -35,12 +35,24 @@ import (
 // unknownTTL bounds how often the identity provider is asked for a handle that it does not know.
 const unknownTTL = time.Minute
 
+// unknownOrgHandlesCacheName is the name of the cache in the cache section of the configuration.
+const unknownOrgHandlesCacheName = "unknown_org_handles"
+
 var (
-	// unknownHandles holds the handles that the identity provider does not know.
-	unknownHandles = cache.New[bool]("unknown_org_handles", unknownTTL)
+	// unknownHandles holds the handles that the identity provider does not know. It keeps nothing
+	// until InitializeCache runs.
+	unknownHandles = cache.Disabled[bool](unknownOrgHandlesCacheName)
 	// storeLocks makes sure that one request at a time stores the organization of a handle.
 	storeLocks sync.Map
 )
+
+// InitializeCache gets the organization caches from the cache manager: the cache of the stored
+// organizations, and the cache of the handles that the identity provider does not know. The server
+// calls it at start.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	store.InitializeCache(cm)
+	unknownHandles = cache.GetCache[bool](cm, unknownOrgHandlesCacheName, unknownTTL)
+}
 
 // ResolveOrganization returns the org ID and the org handle of the organization. The APIs, the schema sync
 // messages and the identity provider events carry the org handle: the edge of each flow (a request
@@ -53,7 +65,7 @@ func ResolveOrganization(ctx context.Context, orgHandle string) (model.Ref, erro
 	if ref, found, err := store.LookupOrganizationRef(ctx, orgHandle); err != nil || found {
 		return ref, err
 	}
-	if _, ok := unknownHandles.Get(ctx, orgHandle); ok {
+	if _, ok := unknownHandles.Get(ctx, cache.CacheKey{Key: orgHandle}); ok {
 		return model.Ref{}, organizationNotFound(orgHandle)
 	}
 
@@ -67,7 +79,7 @@ func ResolveOrganization(ctx context.Context, orgHandle string) (model.Ref, erro
 	}
 	primary, err := EnsurePrimary(ctx, orgHandle)
 	if isNotFound(err) {
-		unknownHandles.Set(ctx, orgHandle, true)
+		_ = unknownHandles.Set(ctx, cache.CacheKey{Key: orgHandle}, true)
 		return model.Ref{}, organizationNotFound(orgHandle)
 	}
 	if err != nil {

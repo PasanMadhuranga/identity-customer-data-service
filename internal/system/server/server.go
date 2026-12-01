@@ -141,16 +141,18 @@ func Run(cdsHome string) {
 	}
 	log.GetLogger().Info(fmt.Sprintf("Shutdown grace period is %s", shutdownGrace))
 
-	// Apply the cache configuration before anything reads through a cache, so a refused value
-	// stops the server before anything runs.
-	cacheSettings, err := cache.Configure(cdsConfig.Cache)
+	// Make the caches before anything reads through a cache, so a refused value stops the server
+	// before anything runs.
+	cacheManager, err := cache.Initialize(cdsConfig.Cache)
 	if err != nil {
 		log.GetLogger().Error("Invalid cache configuration.", log.Error(err))
 		os.Exit(1)
 	}
-	for _, setting := range cacheSettings {
+	InitializeCaches(cacheManager)
+	for _, setting := range cacheManager.Settings() {
 		if setting.Enabled {
-			log.GetLogger().Info(fmt.Sprintf("Cache %s is enabled with a TTL of %s", setting.Name, setting.TTL))
+			log.GetLogger().Info(fmt.Sprintf("Cache %s is enabled with a TTL of %s and a size of %d",
+				setting.Name, setting.TTL, setting.Size))
 		} else {
 			log.GetLogger().Info(fmt.Sprintf("Cache %s is disabled", setting.Name))
 		}

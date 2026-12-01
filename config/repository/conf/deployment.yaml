@@ -232,8 +232,9 @@ shutdown:
 cache:
   enabled: true      # false turns every cache off; each read then goes to the database
   type: "inmemory"   # the only type
+  size: 10000        # the maximum number of entries of each cache
   caches:
-    # Each cache takes enabled (default true) and ttl_seconds (0 or omitted means the default).
+    # Each cache takes enabled (default true), ttl_seconds and size (0 or omitted means the default).
     profile_schema:          # the schema attributes of each organization
       ttl_seconds: 30
     unification_rules:       # the unification rules of each organization

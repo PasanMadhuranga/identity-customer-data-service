@@ -33,12 +33,20 @@ import (
 // the unification rules), and every unification job reads it again, while the schema changes only
 // on admin writes and identity attribute syncs. Every write in this package invalidates the entry
 // of its organization on this instance; the TTL bounds how long another instance may serve the
-// old attributes.
-var ownedSchemaCache = newSchemaCache(
-	cache.New[[]model.ProfileSchemaAttribute]("profile_schema", constants.ProfileSchemaCacheTTL))
+// old attributes. It keeps nothing until InitializeCache runs.
+var ownedSchemaCache = newSchemaCache(cache.Disabled[[]model.ProfileSchemaAttribute](profileSchemaCacheName))
+
+// profileSchemaCacheName is the name of the cache in the cache section of the configuration.
+const profileSchemaCacheName = "profile_schema"
+
+// InitializeCache gets the schema cache from the cache manager. The server calls it at start.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	ownedSchemaCache = newSchemaCache(cache.GetCache[[]model.ProfileSchemaAttribute](
+		cm, profileSchemaCacheName, constants.ProfileSchemaCacheTTL))
+}
 
 type schemaCache struct {
-	entries *cache.Cache[[]model.ProfileSchemaAttribute]
+	entries cache.CacheInterface[[]model.ProfileSchemaAttribute]
 
 	// mu orders the fill of an entry against its invalidation. generation increases on every
 	// invalidation, so a read that started before a write cannot put the attributes it read
@@ -47,7 +55,7 @@ type schemaCache struct {
 	generation uint64
 }
 
-func newSchemaCache(entries *cache.Cache[[]model.ProfileSchemaAttribute]) *schemaCache {
+func newSchemaCache(entries cache.CacheInterface[[]model.ProfileSchemaAttribute]) *schemaCache {
 	return &schemaCache{entries: entries}
 }
 
@@ -55,7 +63,7 @@ func newSchemaCache(entries *cache.Cache[[]model.ProfileSchemaAttribute]) *schem
 // returned slice and its elements; the SubAttributes and CanonicalValues slices are shared and
 // must not be changed.
 func (c *schemaCache) get(ctx context.Context, orgID string) ([]model.ProfileSchemaAttribute, bool) {
-	attrs, found := c.entries.Get(ctx, orgID)
+	attrs, found := c.entries.Get(ctx, cache.CacheKey{Key: orgID})
 	if !found {
 		return nil, false
 	}
@@ -78,7 +86,7 @@ func (c *schemaCache) set(ctx context.Context, orgID string, attrs []model.Profi
 	if c.generation != readGeneration {
 		return
 	}
-	c.entries.Set(ctx, orgID, copyAttributes(attrs))
+	_ = c.entries.Set(ctx, cache.CacheKey{Key: orgID}, copyAttributes(attrs))
 }
 
 // invalidate drops the cached attributes of the organization.
@@ -86,7 +94,7 @@ func (c *schemaCache) invalidate(ctx context.Context, orgID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.generation++
-	c.entries.Delete(ctx, orgID)
+	_ = c.entries.Delete(ctx, cache.CacheKey{Key: orgID})
 }
 
 // clear drops the cached attributes of every organization.
@@ -94,7 +102,7 @@ func (c *schemaCache) clear(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.generation++
-	c.entries.Clear(ctx)
+	_ = c.entries.Clear(ctx)
 }
 
 func copyAttributes(attrs []model.ProfileSchemaAttribute) []model.ProfileSchemaAttribute {

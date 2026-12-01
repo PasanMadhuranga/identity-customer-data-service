@@ -16,126 +16,96 @@
  * under the License.
  */
 
-// Package cache provides the named caches of CDS. Each cache holds values of one type, keyed by
-// string, with a TTL. The cache section of the deployment configuration turns the caches on or
-// off, selects the type that stores the entries, and sets the TTL of each cache.
+// Package cache provides the named caches of CDS. A CacheManager reads the cache section of the
+// deployment configuration at start, and GetCache returns the cache of a name from it. Each cache
+// holds values of one type with a TTL and a maximum number of entries.
 package cache
 
 import (
 	"context"
-	"sync"
-	"time"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
-// CacheInterface is what a cache type implements. inmemorycache.go holds the "inmemory" type.
-// A new type, for example one that stores the entries outside the process, implements this
-// interface and is selected in newCacheImpl.
+// CacheInterface is the interface of a cache. Cache, the named cache that GetCache returns,
+// implements it, and so does each cache type that stores the entries. inmemorycache.go holds the
+// "inmemory" type. A new type implements this interface and is selected in newCacheImpl.
 type CacheInterface[T any] interface {
-	Get(ctx context.Context, key string) (T, bool)
-	Set(ctx context.Context, key string, value T) error
-	Delete(ctx context.Context, key string) error
+	GetName() string
+	Get(ctx context.Context, key CacheKey) (T, bool)
+	Set(ctx context.Context, key CacheKey, value T) error
+	Delete(ctx context.Context, key CacheKey) error
 	Clear(ctx context.Context) error
-	Len() int
+	IsEnabled() bool
 }
 
-// Cache is a named cache that the callers use. It applies the configuration of its name and
-// passes each call to the implementation of the configured type. A disabled cache misses on
-// every Get and keeps nothing.
+// Cache is the named cache that callers use. It passes each call to the implementation of the
+// configured type when the cache is enabled, and does nothing when it is disabled: Get misses,
+// and Set, Delete and Clear keep nothing. The settings are fixed when the cache is made.
 type Cache[T any] struct {
-	name    string
-	mutex   sync.RWMutex
-	enabled bool
-	ttl     time.Duration
-	impl    CacheInterface[T]
+	enabled   bool
+	cacheName string
+	cacheImpl CacheInterface[T]
 }
 
-func newCache[T any](name string, ttl time.Duration) *Cache[T] {
-	return &Cache[T]{name: name, enabled: true, ttl: ttl, impl: newCacheImpl[T](TypeInMemory, ttl)}
+// Disabled returns a cache that keeps nothing. A package uses it until it gets its cache from
+// the CacheManager at start.
+func Disabled[T any](name string) CacheInterface[T] {
+	return &Cache[T]{cacheName: name, cacheImpl: newDisabledInMemoryCache[T](name)}
 }
 
-// newCacheImpl returns the implementation of the type. Configure accepts only the types that
-// it knows.
-func newCacheImpl[T any](cacheType string, ttl time.Duration) CacheInterface[T] {
-	switch cacheType {
-	case TypeInMemory:
-		return newInMemoryCache[T](ttl)
-	default:
-		return newInMemoryCache[T](ttl)
-	}
+// GetName returns the name of the cache.
+func (c *Cache[T]) GetName() string {
+	return c.cacheName
 }
 
-// NewStandalone returns an in-memory cache that is not registered, so the cache section of the
-// configuration does not change it. It is for tests that need their own TTL.
-func NewStandalone[T any](ttl time.Duration) *Cache[T] {
-	return newCache[T]("", ttl)
+// IsEnabled reports whether the cache is used.
+func (c *Cache[T]) IsEnabled() bool {
+	return c.enabled
 }
 
-func (c *Cache[T]) current() (CacheInterface[T], bool) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-	return c.impl, c.enabled
+func (c *Cache[T]) active() bool {
+	return c.enabled && c.cacheImpl.IsEnabled()
 }
 
 // Get returns the value of the key, and false when the cache has no live entry for it.
-func (c *Cache[T]) Get(ctx context.Context, key string) (T, bool) {
-	impl, enabled := c.current()
-	if !enabled {
-		var zero T
-		return zero, false
+func (c *Cache[T]) Get(ctx context.Context, key CacheKey) (T, bool) {
+	if c.active() {
+		if value, found := c.cacheImpl.Get(ctx, key); found {
+			return value, true
+		}
 	}
-	return impl.Get(ctx, key)
+	var zero T
+	return zero, false
 }
 
-// Set stores the value of the key for the TTL of the cache. A failure is logged, because a
-// value that is not cached is read again.
-func (c *Cache[T]) Set(ctx context.Context, key string, value T) {
-	impl, enabled := c.current()
-	if !enabled {
-		return
+// Set stores the value of the key for the TTL of the cache. A failure is logged and not returned,
+// because a value that is not cached is read again.
+func (c *Cache[T]) Set(ctx context.Context, key CacheKey, value T) error {
+	if c.active() {
+		if err := c.cacheImpl.Set(ctx, key, value); err != nil {
+			log.GetLogger().Warn("Failed to set a cache entry.", log.String("cache", c.cacheName), log.Error(err))
+		}
 	}
-	if err := impl.Set(ctx, key, value); err != nil {
-		log.GetLogger().Warn("Failed to set a cache entry.", log.String("cache", c.name), log.Error(err))
+	return nil
+}
+
+// Delete removes the entry of the key. A failure is logged and not returned.
+func (c *Cache[T]) Delete(ctx context.Context, key CacheKey) error {
+	if c.active() {
+		if err := c.cacheImpl.Delete(ctx, key); err != nil {
+			log.GetLogger().Warn("Failed to delete a cache entry.", log.String("cache", c.cacheName), log.Error(err))
+		}
 	}
+	return nil
 }
 
-// Delete removes the entry of the key.
-func (c *Cache[T]) Delete(ctx context.Context, key string) {
-	impl, _ := c.current()
-	if err := impl.Delete(ctx, key); err != nil {
-		log.GetLogger().Warn("Failed to delete a cache entry.", log.String("cache", c.name), log.Error(err))
+// Clear removes every entry. A failure is logged and not returned.
+func (c *Cache[T]) Clear(ctx context.Context) error {
+	if c.active() {
+		if err := c.cacheImpl.Clear(ctx); err != nil {
+			log.GetLogger().Warn("Failed to clear a cache.", log.String("cache", c.cacheName), log.Error(err))
+		}
 	}
-}
-
-// Clear removes every entry.
-func (c *Cache[T]) Clear(ctx context.Context) {
-	impl, _ := c.current()
-	if err := impl.Clear(ctx); err != nil {
-		log.GetLogger().Warn("Failed to clear a cache.", log.String("cache", c.name), log.Error(err))
-	}
-}
-
-// Len reports how many entries the cache holds, expired ones included.
-func (c *Cache[T]) Len() int {
-	impl, _ := c.current()
-	return impl.Len()
-}
-
-// configure sets whether the cache is used, the type that stores the entries, and the TTL. The
-// cache starts empty.
-func (c *Cache[T]) configure(cacheType string, enabled bool, ttl time.Duration) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	c.enabled = enabled
-	c.ttl = ttl
-	c.impl = newCacheImpl[T](cacheType, ttl)
-}
-
-// settings returns whether the cache is used and its TTL.
-func (c *Cache[T]) settings() (bool, time.Duration) {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-	return c.enabled, c.ttl
+	return nil
 }

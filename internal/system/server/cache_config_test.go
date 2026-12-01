@@ -36,20 +36,32 @@ var internalCaches = map[string]bool{
 	"value_rarity":         true,
 }
 
-// The server package links every package that creates a cache, so every cache is registered
-// here, as it is in the server.
-func TestTheShippedCacheConfigurationMatchesTheDefaults(t *testing.T) {
-	t.Cleanup(func() {
-		_, err := cache.Configure(config.CacheConfig{})
-		require.NoError(t, err)
-	})
-	defaults, err := cache.Configure(config.CacheConfig{})
+// settingsOf makes a cache manager from the configuration, gives it to every package as the server
+// does, and returns the setting of each cache.
+func settingsOf(t *testing.T, cfg config.CacheConfig) []cache.Setting {
+	t.Helper()
+	cm, err := cache.Initialize(cfg)
 	require.NoError(t, err)
+	InitializeCaches(cm)
+	return cm.Settings()
+}
+
+func TestTheServerMakesEveryCache(t *testing.T) {
+	names := make([]string, 0, 7)
+	for _, s := range settingsOf(t, config.CacheConfig{}) {
+		names = append(names, s.Name)
+	}
+
+	assert.Equal(t, []string{"cors_origins", "organization_refs", "profile_schema", "unification_rules",
+		"unknown_cors_handles", "unknown_org_handles", "value_rarity"}, names)
+}
+
+func TestTheShippedCacheConfigurationMatchesTheDefaults(t *testing.T) {
+	defaults := settingsOf(t, config.CacheConfig{})
 
 	shipped, err := config.LoadConfig("../../..", "config/repository/conf/deployment.yaml")
 	require.NoError(t, err)
-	settings, err := cache.Configure(shipped.Cache)
-	require.NoError(t, err)
+	settings := settingsOf(t, shipped.Cache)
 
 	assert.Equal(t, defaults, settings,
 		"the shipped deployment.yaml must document the default of every cache")

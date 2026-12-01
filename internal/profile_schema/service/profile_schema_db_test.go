@@ -249,6 +249,18 @@ func TestASubAttributeCannotBeDeletedWhileItsParentListsIt(t *testing.T) {
 	_ = requireClientErr(t, err, http.StatusBadRequest)
 }
 
+func TestDeleteIdentityAttributeIsRefused(t *testing.T) {
+	env := newSchemaEnv(t)
+	stored := env.add(t, constants.IdentityAttributes, trait("identity_attributes.givenname"))
+
+	err := env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID)
+
+	_ = requireClientErr(t, err, http.StatusBadRequest)
+	byName, err := env.svc.GetProfileSchemaAttributeByName(env.ctx, "identity_attributes.givenname", env.orgID)
+	require.NoError(t, err)
+	assert.NotNil(t, byName)
+}
+
 func TestDeleteAttributeIsIdempotent(t *testing.T) {
 	env := newSchemaEnv(t)
 	stored := env.add(t, constants.Traits, trait("traits.city"))

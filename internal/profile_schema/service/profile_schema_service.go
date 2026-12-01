@@ -631,6 +631,16 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		}, err)
 	}
 
+	// Identity attributes are owned by the identity server and synced from it, so they cannot be deleted here.
+	if attribute.Scope == constants.IdentityAttributes {
+		return errors2.NewClientError(errors2.ErrorMessage{
+			Code:    errors2.DeleteProfileSchema.Code,
+			Message: errors2.DeleteProfileSchema.Message,
+			Description: fmt.Sprintf("Cannot delete attribute '%s' as it is an identity attribute.",
+				attribute.AttributeName),
+		}, http.StatusBadRequest)
+	}
+
 	// If this attribute is referenced as a sub-attribute of a parent, block the deletion.
 	// The caller must remove it from the parent attribute first.
 	if strings.Count(attribute.AttributeName, ".") >= 2 {

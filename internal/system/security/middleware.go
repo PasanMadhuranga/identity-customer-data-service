@@ -70,11 +70,8 @@ func AuthnWithAdminCredentials(r *http.Request) error {
 	}
 
 	// The deployment credentials identify a trusted back-channel caller, not a person. The record
-	// names the credential type, not the configured user name.
-	reqctx.From(r.Context()).SetActor(reqctx.Actor{
-		Type: reqctx.ActorService,
-		ID:   reqctx.ServiceAdminActorID,
-	})
+	// names the credential type only, not the configured user name.
+	reqctx.From(r.Context()).SetActor(reqctx.Actor{Type: reqctx.ActorAdmin})
 	return nil
 }
 

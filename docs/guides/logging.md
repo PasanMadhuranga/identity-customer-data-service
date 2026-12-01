@@ -157,8 +157,8 @@ Each audit record is one JSON line.
 | `event` | `<target.type>.<action>` |
 | `action` | `create`, `update`, `delete`, `sync`, `link`, `merge`, `resolve` |
 | `org` | Organization of the request: `handle`, and `id` for a sub organization path or a worker operation. |
-| `actor.type` | `user`, `application`, `service` (the deployment credentials), `system` (CDD itself), `anonymous` |
-| `actor.id` | Token subject (`user`), client ID (`application`), `admin_credentials` (`service`), or `cds` (`system`). Absent for `anonymous`, and for a `user` whose token has no subject. Never a user name. |
+| `actor.type` | `user`, `application`, `admin_credentials` (the admin credentials of the deployment, for example the Identity Server extension), `system` (CDD itself), `anonymous` |
+| `actor.id` | Token subject (`user`), client ID (`application`), or `cds` (`system`). Absent for `admin_credentials` and `anonymous`, and for a `user` whose token has no subject. Never a user name. |
 | `target` | Resource type, and the resource ID when the operation has one target. |
 | `outcome.result` | `succeeded`, `denied` (authentication or authorization refused it), `failed` |
 | `outcome.reason` | Stable code: `unauthenticated`, `forbidden`, the CDD error code of the response, `client_error`, or `server_error`. Absent on success. |

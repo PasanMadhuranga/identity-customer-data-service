@@ -19,10 +19,14 @@
 package security
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/reqctx"
 )
 
@@ -53,4 +57,18 @@ func TestActorOf(t *testing.T) {
 			assert.Equal(t, test.actor, actorOf(test.claims))
 		})
 	}
+}
+
+func TestAdminCredentialsActorHasNoID(t *testing.T) {
+	config.OverrideCDSRuntime(config.Config{
+		AuthServer: config.AuthServerConfig{AdminUsername: "sync", AdminPassword: "secret"},
+	})
+	request := httptest.NewRequest(http.MethodPost, "/t/acme/cds/api/v1/profiles/sync", nil)
+	request.SetBasicAuth("sync", "secret")
+	info := reqctx.New("corr-1", "", "")
+	request = request.WithContext(reqctx.With(request.Context(), info))
+
+	require.NoError(t, AuthnWithAdminCredentials(request))
+
+	assert.Equal(t, reqctx.Actor{Type: reqctx.ActorAdmin}, info.Actor(), "the user name is not recorded")
 }

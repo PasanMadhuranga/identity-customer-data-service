@@ -54,12 +54,23 @@ const maxStoredCORSOriginsLength = 500
 // once per TTL, and one that has configured none is cached as such.
 var corsOrigins = &corsOriginsCache{
 	load:    store.GetCORSAllowedOrigins,
-	entries: cache.NewCache(corsOriginsCacheTTL),
+	entries: cache.Disabled[[]string](corsOriginsCacheName),
+}
+
+const (
+	corsOriginsCacheName        = "cors_origins"
+	unknownCORSHandlesCacheName = "unknown_cors_handles"
+)
+
+// InitializeCache gets the CORS caches from the cache manager.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	corsOrigins.entries = cache.GetCache[[]string](cm, corsOriginsCacheName, corsOriginsCacheTTL)
+	corsOrgIDs.unknown = cache.GetCache[bool](cm, unknownCORSHandlesCacheName, unknownCORSHandleTTL)
 }
 
 type corsOriginsCache struct {
 	load    func(ctx context.Context, orgId string) ([]string, error)
-	entries *cache.Cache
+	entries cache.CacheInterface[[]string]
 	// generation counts updates, so that a read that started before an update committed is
 	// not cached over it.
 	generation atomic.Uint64
@@ -69,19 +80,19 @@ type corsOriginsCache struct {
 // middleware, remembering for a while the handles that CDS has no organization for.
 var corsOrgIDs = &corsOrgIDResolver{
 	lookup:  orgService.LookupOrganization,
-	unknown: cache.NewCache(unknownCORSHandleTTL),
+	unknown: cache.Disabled[bool](unknownCORSHandlesCacheName),
 }
 
 type corsOrgIDResolver struct {
 	lookup  func(ctx context.Context, orgHandle string) (orgModel.Ref, bool, error)
-	unknown *cache.Cache
+	unknown cache.CacheInterface[bool]
 }
 
 // resolve returns the org ID of the handle. found is false when CDS has no organization for it.
 // It neither stores the organization nor asks the identity provider, as the request is not
 // authenticated yet.
 func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (string, bool, error) {
-	if _, unknown := r.unknown.Get(orgHandle); unknown {
+	if _, unknown := r.unknown.Get(ctx, cache.CacheKey{Key: orgHandle}); unknown {
 		return "", false, nil
 	}
 	ref, found, err := r.lookup(ctx, orgHandle)
@@ -89,7 +100,7 @@ func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (stri
 		return "", false, err
 	}
 	if !found {
-		r.unknown.Set(orgHandle, true)
+		_ = r.unknown.Set(ctx, cache.CacheKey{Key: orgHandle}, true)
 		return "", false, nil
 	}
 	return ref.ID, true, nil
@@ -97,16 +108,14 @@ func (r *corsOrgIDResolver) resolve(ctx context.Context, orgHandle string) (stri
 
 // forget drops the handle from the unknown ones, so that an organization that has just been
 // stored is resolved at once.
-func (r *corsOrgIDResolver) forget(orgHandle string) {
-	r.unknown.Delete(orgHandle)
+func (r *corsOrgIDResolver) forget(ctx context.Context, orgHandle string) {
+	_ = r.unknown.Delete(ctx, cache.CacheKey{Key: orgHandle})
 }
 
 // get returns the origins the organization has configured, or nil if it has none.
 func (c *corsOriginsCache) get(ctx context.Context, orgID string) ([]string, error) {
-	if cached, ok := c.entries.Get(orgID); ok {
-		if origins, ok := cached.([]string); ok {
-			return origins, nil
-		}
+	if origins, ok := c.entries.Get(ctx, cache.CacheKey{Key: orgID}); ok {
+		return origins, nil
 	}
 	generation := c.generation.Load()
 	origins, err := c.load(ctx, orgID)
@@ -114,16 +123,16 @@ func (c *corsOriginsCache) get(ctx context.Context, orgID string) ([]string, err
 		return nil, err
 	}
 	if c.generation.Load() == generation {
-		c.entries.Set(orgID, origins)
+		_ = c.entries.Set(ctx, cache.CacheKey{Key: orgID}, origins)
 	}
 	return origins, nil
 }
 
 // invalidate drops the cached origins of the organization, so that this process serves an
 // update at once.
-func (c *corsOriginsCache) invalidate(orgID string) {
+func (c *corsOriginsCache) invalidate(ctx context.Context, orgID string) {
 	c.generation.Add(1)
-	c.entries.Delete(orgID)
+	_ = c.entries.Delete(ctx, cache.CacheKey{Key: orgID})
 }
 
 // normalizeOrigin lower-cases the scheme and host of an origin so that comparison against

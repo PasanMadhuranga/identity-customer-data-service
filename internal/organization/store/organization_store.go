@@ -38,12 +38,24 @@ import (
 // refCacheTTL bounds how long a pod uses the org ID of a handle after the row changes on another pod.
 const refCacheTTL = 5 * time.Minute
 
-// refs caches LookupOrganizationRef by org handle. It holds only stored organizations, so that a row
-// that another pod stores is found on the next lookup.
-var refs = cache.NewCache(refCacheTTL)
+// refs caches the stored organizations by org handle and by org ID.
+var refs = cache.Disabled[model.Ref](organizationRefsCacheName)
 
-// refsByID caches LookupOrganizationRefByID by org ID, as refs does by org handle.
-var refsByID = cache.NewCache(refCacheTTL)
+const organizationRefsCacheName = "organization_refs"
+
+// InitializeCache gets the organization cache from the cache manager.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	refs = cache.GetCache[model.Ref](cm, organizationRefsCacheName, refCacheTTL)
+}
+
+// handleKey and idKey return the keys of an organization in refs.
+func handleKey(orgHandle string) cache.CacheKey {
+	return cache.CacheKey{Key: "handle:" + orgHandle}
+}
+
+func idKey(orgID string) cache.CacheKey {
+	return cache.CacheKey{Key: "id:" + orgID}
+}
 
 func serverError(description string, err error) error {
 	return errors2.NewServerError(errors2.ErrorMessage{
@@ -70,8 +82,8 @@ func UpsertOrganization(ctx context.Context, org model.Organization) error {
 	if err != nil {
 		return serverError(fmt.Sprintf("Failed to store the organization: %s", org.OrgID), err)
 	}
-	refs.Delete(org.OrgHandle)
-	refsByID.Delete(org.OrgID)
+	_ = refs.Delete(ctx, handleKey(org.OrgHandle))
+	_ = refs.Delete(ctx, idKey(org.OrgID))
 	return nil
 }
 
@@ -97,16 +109,14 @@ func GetOrganizationByHandle(ctx context.Context, orgHandle string) (*model.Orga
 // false when the handle has no row. Unlike GetOrganizationByHandle it reads the table when organization
 // management is disabled: the org ID of every deployment comes from it. The result is cached.
 func LookupOrganizationRef(ctx context.Context, orgHandle string) (ref model.Ref, found bool, err error) {
-	if value, ok := refs.Get(orgHandle); ok {
-		if ref, ok := value.(model.Ref); ok {
-			return ref, true, nil
-		}
+	if ref, ok := refs.Get(ctx, handleKey(orgHandle)); ok {
+		return ref, true, nil
 	}
 	org, err := getOne(ctx, scripts.GetOrganizationByHandle, orgHandle)
 	if err != nil || org == nil {
 		return model.Ref{}, false, err
 	}
-	refs.Set(orgHandle, org.Ref())
+	_ = refs.Set(ctx, handleKey(orgHandle), org.Ref())
 	return org.Ref(), true, nil
 }
 
@@ -114,16 +124,14 @@ func LookupOrganizationRef(ctx context.Context, orgHandle string) (ref model.Ref
 // ID. found is false when the ID has no row. As LookupOrganizationRef does, it reads the table when
 // organization management is disabled. The result is cached.
 func LookupOrganizationRefByID(ctx context.Context, orgID string) (ref model.Ref, found bool, err error) {
-	if value, ok := refsByID.Get(orgID); ok {
-		if ref, ok := value.(model.Ref); ok {
-			return ref, true, nil
-		}
+	if ref, ok := refs.Get(ctx, idKey(orgID)); ok {
+		return ref, true, nil
 	}
 	org, err := getOne(ctx, scripts.GetOrganizationByID, orgID)
 	if err != nil || org == nil {
 		return model.Ref{}, false, err
 	}
-	refsByID.Set(orgID, org.Ref())
+	_ = refs.Set(ctx, idKey(orgID), org.Ref())
 	return org.Ref(), true, nil
 }
 

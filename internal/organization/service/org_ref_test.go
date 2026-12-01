@@ -26,6 +26,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
@@ -36,7 +38,7 @@ import (
 
 // lookupIDP knows the handles of known as primary organizations, and counts the lookups.
 //
-// The organization lookups cache by handle for the process, so each test uses its own handles.
+// Each test gets its own organization caches from setUpLookup.
 type lookupIDP struct {
 	known   map[string]string
 	lookups atomic.Int32
@@ -78,12 +80,24 @@ func setUpLookup(t *testing.T, known map[string]string) (*lookupIDP, *setup.SQLi
 	provider.SetTestDB(testDB.DB, database.TypeSQLite)
 	fake := &lookupIDP{known: known}
 	idp.SetAdapter(fake)
+	InitializeCache(newCacheManager(t, config.CacheConfig{}))
 	t.Cleanup(func() {
+		disabled := false
+		InitializeCache(newCacheManager(t, config.CacheConfig{Enabled: &disabled}))
 		idp.SetAdapter(nil)
 		provider.SetTestDB(nil, "")
 		testDB.Terminate()
 	})
 	return fake, testDB
+}
+
+func newCacheManager(t *testing.T, cfg config.CacheConfig) cache.CacheManagerInterface {
+	t.Helper()
+	cm, err := cache.Initialize(cfg)
+	if err != nil {
+		t.Fatalf("failed to make the cache manager: %v", err)
+	}
+	return cm
 }
 
 func requireNotFound(t *testing.T, err error) {

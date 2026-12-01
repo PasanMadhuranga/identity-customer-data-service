@@ -225,6 +225,24 @@ cleanup:
 shutdown:
   grace_period_seconds: 25
 
+# In-memory caches. Omit the section, or a key, to keep the default.
+# For a single-node deployment, longer TTLs can be used. For a multi-node deployment,
+# keep the TTLs short or disable the caches: a change takes up to the TTL to be effective
+# on all nodes.
+cache:
+  enabled: true      # false turns every cache off; each read then goes to the database
+  type: "inmemory"   # the only type
+  caches:
+    # Each cache takes enabled (default true), ttl_seconds and size (0 or omitted means the default).
+    profile_schema:          # the schema attributes of each organization
+      ttl_seconds: 30
+    unification_rules:       # the unification rules of each organization
+      ttl_seconds: 30
+    organization_refs:       # the org ID of each org handle, and the reverse
+      ttl_seconds: 300
+    cors_origins:            # the allowed CORS origins of each organization
+      ttl_seconds: 30
+
 # Message queue configuration.
 # Set type to "activemq" to use an external ActiveMQ broker for durable
 # message delivery. Leave type as "memory" (or omit the block entirely) to

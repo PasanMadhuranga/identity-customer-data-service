@@ -638,9 +638,16 @@ const (
 	// change rarely and every profile write reads them, so the trade is heavily one-sided.
 	UnificationRulesCacheTTL = 30 * time.Second
 
+	// ProfileSchemaCacheTTL bounds how long the schema attributes of an organization are reused.
+	ProfileSchemaCacheTTL = 30 * time.Second
+
 	// RarityLookupCacheTTL bounds how long a value's frequency is reused. Frequencies
 	// move slowly, and the count is only used to pick a band.
 	RarityLookupCacheTTL = 10 * time.Minute
+
+	// RarityLookupCacheSize is the default size of the rarity cache, which has an entry for each
+	// attribute value.
+	RarityLookupCacheSize = 10000
 )
 
 // Name matching

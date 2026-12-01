@@ -273,12 +273,18 @@ paths:
       tags: [Profile]
       summary: Link an anonymous profile to a user
       description: |
-        Sets the `user_id` of an anonymous profile. The user must already have a permanent profile,
-        which the identity provider creates when it syncs the user. Otherwise the link is rejected
-        with `CDS-11019`. The anonymous `identity_attributes` only fill those the permanent profile
-        has no value for: the identity provider is the source of truth for the identity attributes
-        of a profile linked to a user, and unification merges the anonymous profile into the
-        permanent one.
+        Sets the `user_id` of an anonymous profile.
+
+        When the user has a permanent profile, the anonymous `identity_attributes` only fill those
+        the permanent profile has no value for: the identity provider is the source of truth for the
+        identity attributes of a profile linked to a user, and unification merges the anonymous
+        profile into the permanent one.
+
+        When the user has no permanent profile, CDS reads the user from the identity provider. If the
+        identity provider has the user, the anonymous profile becomes the permanent profile of the
+        user, with the user's attributes from the identity provider over its own. If it has no such
+        user, the link is rejected with `CDS-11019`. If the user cannot be read from the identity
+        provider, the link fails with a 500. Such a first link waits on the identity provider.
         The call is idempotent: linking a profile to the user it is already linked to returns
         a 200 with no change.
 
@@ -311,8 +317,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           description: |
-            Not Found. The profile does not exist (`CDS-11001`), or the user has no permanent
-            profile (`CDS-11019`).
+            Not Found. The profile does not exist (`CDS-11001`), or the identity provider has no user
+            with the `user_id` (`CDS-11019`).
           content:
             application/json:
               schema:

@@ -40,7 +40,6 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
-	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
@@ -483,20 +482,6 @@ func TestLinkProfile(t *testing.T) {
 
 	malformed := env.call(t, env.h.LinkProfile, http.MethodPost, env.auth.ValidToken, "", `{"profile_id":`, nil)
 	assert.Equal(t, http.StatusBadRequest, malformed.Code)
-}
-
-func TestLinkProfileRefusesAUserWithNoPermanentProfile(t *testing.T) {
-	env := newProfileHandlerEnv(t)
-	anonymous := env.createProfile(t, "Colombo")
-
-	recorder := env.call(t, env.h.LinkProfile, http.MethodPost, env.auth.ValidToken, "",
-		fmt.Sprintf(`{"profile_id":%q,"user_id":"unknown-user"}`, anonymous.ProfileID), nil)
-
-	require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), errors2.NoPermanentProfile.Code)
-	stored, err := env.svc.GetProfile(env.ctx, anonymous.ProfileID, env.orgID)
-	require.NoError(t, err)
-	assert.Empty(t, stored.UserID, "the anonymous profile stays anonymous")
 }
 
 func TestProfileHandlersRequireAuthentication(t *testing.T) {

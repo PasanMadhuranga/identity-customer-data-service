@@ -65,8 +65,9 @@ answers 404.
 
 A user who existed before CDD was enabled never had a `POST_ADD_USER` event, so CDD has no
 permanent profile for them and none of their attributes. A sign-in with a cookie and a claim update
-are the events that reach CDD for such a user, and neither carries all the attributes. To create a
-complete permanent profile, CDD reads the user from IS:
+are the events that reach CDD for such a user, and neither carries all the attributes. An application
+can also link an anonymous profile to such a user with `POST /profiles/link`. To create a complete
+permanent profile, CDD reads the user from IS:
 
 1. Gets a token of the organization with the scopes `internal_claim_meta_view` and
    `internal_user_mgt_view`. The CDD client in IS must be authorized for both. Without
@@ -81,8 +82,9 @@ complete permanent profile, CDD reads the user from IS:
 
 If IS cannot return the user, or the user belongs to a sub organization (CDD cannot read users there
 yet), CDD logs a warning and creates no permanent profile, so it never holds a profile with part of
-the attributes of a user. The next sign-in or claim update tries again. Each fetch adds IS calls
-before IS gets the reply of CDD.
+the attributes of a user. The next sign-in or claim update tries again. A link gets `CDS-11019` (404)
+when IS has no such user, and a 500 (`CDS-15117` in the log) when CDD cannot read the user. Each fetch adds IS
+calls before IS gets the reply of CDD, or the application gets the reply of the link.
 
 ---
 

@@ -22,6 +22,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -901,19 +902,20 @@ func (ph *ProfileHandler) LinkProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Link only to a user that has a permanent profile.
 	userProfile, err := profilesService.FindProfileByUserID(ctx, userID, org.ID)
 	if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) {
 		utils.HandleError(w, err)
 		return
 	}
 	if err != nil || userProfile == nil {
-		clientError := errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.NoPermanentProfile.Code,
-			Message:     errors2.NoPermanentProfile.Message,
-			Description: errors2.NoPermanentProfile.Description,
-		}, http.StatusNotFound)
-		utils.HandleError(w, clientError)
+		if !linkToUserWithoutProfile(ctx, w, profilesService, org, existingProfile, userID) {
+			return
+		}
+		linkResponse := model.ProfileLinkResponse{
+			ProfileID: profileID,
+			UserID:    userID,
+		}
+		utils.RespondJSON(w, http.StatusOK, linkResponse, constants.ProfileResource)
 		return
 	}
 
@@ -1269,8 +1271,9 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 						existingUserProfile.ProfileID + ". No action needed.")
 				}
 			} else if anonymousProfile != nil && existingUserProfile == nil {
-				if err := makeAnonymousProfilePermanent(ctx, profilesService, org, anonymousProfile,
-					profileSync.UserID); err != nil {
+				_, err := makeAnonymousProfilePermanent(ctx, profilesService, org, anonymousProfile,
+					profileSync.UserID)
+				if err != nil && !isLinkedByAnotherRequest(err, anonymousProfile.ProfileID, profileSync.UserID) {
 					utils.HandleError(writer, err)
 					return
 				}
@@ -1512,18 +1515,43 @@ func isLinkedToAnotherUser(profile *model.ProfileResponse, userID string) bool {
 	return profile != nil && profile.UserID != "" && profile.UserID != userID
 }
 
-// makeAnonymousProfilePermanent handles a sign-in of a user who has no permanent profile, with the cookie
-// of an anonymous profile. The identity server never sent the attributes of such a user, such as a user who
-// existed before CDS was enabled, and the event carries none. The attributes of the user are fetched from the
-// identity provider, and the anonymous profile becomes the permanent profile of the user with them, as a new
-// user with the cookie gets. If they cannot be fetched, the profile stays temporary, and the next sign-in of
-// the user tries again.
+// linkToUserWithoutProfile links an anonymous profile to a user who has no permanent profile, by fetching the
+// user from the identity provider and making the profile the permanent profile of the user.
+func linkToUserWithoutProfile(ctx context.Context, w http.ResponseWriter,
+	profilesService profileService.ProfilesServiceInterface, org orgModel.Ref,
+	anonymousProfile *model.ProfileResponse, userID string) bool {
+	outcome, err := makeAnonymousProfilePermanent(ctx, profilesService, org, anonymousProfile, userID)
+	if err != nil {
+		utils.HandleError(w, err)
+		return false
+	}
+	switch outcome {
+	case userNotFound:
+		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.LinkUserNotFound.Code,
+			Message:     errors2.LinkUserNotFound.Message,
+			Description: errors2.LinkUserNotFound.Description,
+		}, http.StatusNotFound))
+		return false
+	case userFetchFailed:
+		// fetchUserClaims logged why. The cause carries no user ID, as the error is logged above DEBUG.
+		utils.HandleError(w, errors2.NewServerError(errors2.LinkUserUnverified,
+			errors.New("the user could not be read from the identity provider")))
+		return false
+	}
+	log.GetLogger().Debug("Linked the profile to a user with the attributes from the identity provider.",
+		log.String(log.KeyProfileID, anonymousProfile.ProfileID), log.String(log.KeyUserID, userID))
+	return true
+}
+
+// makeAnonymousProfilePermanent makes an anonymous profile the permanent profile of a user who has none, at a
+// sign-in with the cookie of the profile or a link of the profile.
 func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
-	org orgModel.Ref, anonymousProfile *model.ProfileResponse, userID string) error {
+	org orgModel.Ref, anonymousProfile *model.ProfileResponse, userID string) (userFetch, error) {
 	logger := log.GetLogger()
-	userClaims, fetched := fetchUserClaims(ctx, org, userID)
-	if !fetched {
-		return nil
+	userClaims, outcome := fetchUserClaims(ctx, org, userID)
+	if outcome != userFetched {
+		return outcome, nil
 	}
 
 	logger.Debug("Attaching a user and their attributes to the anonymous profile.",
@@ -1536,10 +1564,7 @@ func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileS
 	}
 	audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
 	_, err := profilesService.LinkProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
-	if err != nil && !isLinkedByAnotherRequest(err, anonymousProfile.ProfileID, userID) {
-		return err
-	}
-	return nil
+	return userFetched, err
 }
 
 // createProfileFromIdentityProvider creates the permanent profile of a user who has none, from a claim update
@@ -1548,8 +1573,8 @@ func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileS
 // the changed claims would hold part of the attributes of the user.
 func createProfileFromIdentityProvider(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
 	org orgModel.Ref, userID string, changedClaims map[string]interface{}) (bool, error) {
-	userClaims, fetched := fetchUserClaims(ctx, org, userID)
-	if !fetched {
+	userClaims, outcome := fetchUserClaims(ctx, org, userID)
+	if outcome != userFetched {
 		return false, nil
 	}
 	claims := make(map[string]interface{}, len(userClaims)+len(changedClaims))
@@ -1564,9 +1589,22 @@ func createProfileFromIdentityProvider(ctx context.Context, profilesService prof
 	return true, createProfileForUserIfMissing(ctx, profilesService, userID, org.ID, claims)
 }
 
-// fetchUserClaims fetches the claims of a user from the identity provider. It reports false, after logging
-// why, when they cannot be fetched, and the caller then creates no permanent profile for the user.
-func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[string]interface{}, bool) {
+// userFetch is the outcome of fetching the claims of a user from the identity provider.
+type userFetch int
+
+const (
+	// userFetched is a user whose claims were fetched.
+	userFetched userFetch = iota
+	// userNotFound is a user that the identity provider does not have.
+	userNotFound
+	// userFetchFailed is a user that could not be read: the identity provider failed or refused the request,
+	// does not give the claims of a user, or the user is in a sub organization. The user may exist.
+	userFetchFailed
+)
+
+// fetchUserClaims fetches the claims of a user from the identity provider. When they cannot be fetched, it
+// logs why and reports the outcome, and the caller then creates no permanent profile for the user.
+func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[string]interface{}, userFetch) {
 	logger := log.GetLogger()
 	// Logs above DEBUG carry no user ID.
 	logger.Debug("Fetching the attributes of a user from the identity provider.",
@@ -1575,30 +1613,30 @@ func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[
 	subOrg, err := orgService.IsSubOrgHandle(ctx, org.Handle)
 	if err != nil {
 		logger.Warn("Failed to read the organization of the user."+notCreated, log.Error(err))
-		return nil, false
+		return nil, userFetchFailed
 	}
 	if subOrg {
 		// The user of a sub organization is read from the organization itself, which CDS does not get
 		// tokens for.
 		logger.Warn("Cannot fetch the attributes of a user of a sub organization."+notCreated,
 			log.String(log.KeyOrg, org.Handle))
-		return nil, false
+		return nil, userFetchFailed
 	}
 	fetcher, ok := idp.GetAdapter().(idp.UserClaimsFetcher)
 	if !ok {
 		logger.Warn("The identity provider does not give the attributes of a user." + notCreated)
-		return nil, false
+		return nil, userFetchFailed
 	}
 	claims, found, err := fetcher.FetchUserClaims(ctx, org.Handle, userID)
 	if err != nil {
 		logger.Warn("Failed to fetch the attributes of the user."+notCreated, log.Error(err))
-		return nil, false
+		return nil, userFetchFailed
 	}
 	if !found {
 		logger.Warn("The identity provider has no such user." + notCreated)
-		return nil, false
+		return nil, userNotFound
 	}
-	return claims, true
+	return claims, userFetched
 }
 
 // withIdentityClaims returns the identity attributes with the identity claims set over them, each claim

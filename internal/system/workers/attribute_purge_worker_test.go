@@ -357,7 +357,8 @@ func TestThePurgeRemovesTheBlockingKeysOfTheDeletedAttribute(t *testing.T) {
 		{"p1", tenantOrg.ID, "traits.city", "kandy"},
 		{"s1", "org-sub", "traits.tier", "bronze"},
 	} {
-		_, err = db.Exec(`INSERT INTO blocking_keys (profile_id, attribute_name, key_value, org_id) VALUES (?, ?, ?, ?)`,
+		_, err = db.Exec(`INSERT INTO blocking_keys (profile_id, attribute_name, key_value, org_id)
+			VALUES (?, ?, ?, ?)`,
 			key.profile, key.attribute, key.value, key.org)
 		require.NoError(t, err)
 	}

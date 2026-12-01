@@ -640,7 +640,8 @@ func Test_ProfileSchemaService(t *testing.T) {
 			)
 			require.NoError(t, err)
 
-			err = svc.DeleteProfileSchemaAttributeByID(context.Background(), SuperTenantOrg.ID, attr.AttributeID)
+			err = svc.DeleteProfileSchemaAttributeByID(context.Background(), SuperTenantOrg.ID, attr.AttributeID,
+				constants.Traits)
 			require.NoError(t, err, "Expected no error when deleting schema attribute by ID")
 		})
 

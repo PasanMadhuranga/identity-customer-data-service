@@ -244,7 +244,7 @@ func TestASubAttributeCannotBeDeletedWhileItsParentListsIt(t *testing.T) {
 		AttributeName: "traits.address.city"}}
 	env.add(t, constants.Traits, address)
 
-	err := env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, subs[0].AttributeID)
+	err := env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, subs[0].AttributeID, constants.Traits)
 
 	_ = requireClientErr(t, err, http.StatusBadRequest)
 }
@@ -253,10 +253,25 @@ func TestDeleteIdentityAttributeIsRefused(t *testing.T) {
 	env := newSchemaEnv(t)
 	stored := env.add(t, constants.IdentityAttributes, trait("identity_attributes.givenname"))
 
-	err := env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID)
+	// Refused through its own scope and through another scope.
+	for _, scope := range []string{constants.IdentityAttributes, constants.Traits} {
+		err := env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID, scope)
+		_ = requireClientErr(t, err, http.StatusBadRequest)
+	}
 
-	_ = requireClientErr(t, err, http.StatusBadRequest)
 	byName, err := env.svc.GetProfileSchemaAttributeByName(env.ctx, "identity_attributes.givenname", env.orgID)
+	require.NoError(t, err)
+	assert.NotNil(t, byName)
+}
+
+func TestDeleteAttributeThroughAnotherScopeKeepsIt(t *testing.T) {
+	env := newSchemaEnv(t)
+	stored := env.add(t, constants.Traits, trait("traits.city"))
+
+	assert.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID,
+		constants.ApplicationData))
+
+	byName, err := env.svc.GetProfileSchemaAttributeByName(env.ctx, "traits.city", env.orgID)
 	require.NoError(t, err)
 	assert.NotNil(t, byName)
 }
@@ -264,9 +279,10 @@ func TestDeleteIdentityAttributeIsRefused(t *testing.T) {
 func TestDeleteAttributeIsIdempotent(t *testing.T) {
 	env := newSchemaEnv(t)
 	stored := env.add(t, constants.Traits, trait("traits.city"))
+	id := stored[0].AttributeID
 
-	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))
-	assert.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, id, constants.Traits))
+	assert.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, id, constants.Traits))
 
 	byName, err := env.svc.GetProfileSchemaAttributeByName(env.ctx, "traits.city", env.orgID)
 	require.NoError(t, err)
@@ -354,7 +370,8 @@ func TestSchemaWritesAreRefusedInASubOrganization(t *testing.T) {
 		constants.Traits, "sub-org")
 	_ = requireClientErr(t, err, http.StatusForbidden)
 
-	_ = requireClientErr(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, "sub-org", "any"), http.StatusForbidden)
+	_ = requireClientErr(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, "sub-org", "any", constants.Traits),
+		http.StatusForbidden)
 	_ = requireClientErr(t, env.svc.DeleteProfileSchemaAttributesByScope(env.ctx, "sub-org", constants.Traits),
 		http.StatusForbidden)
 	_ = requireClientErr(t, env.svc.DeleteProfileSchema(env.ctx, "sub-org"), http.StatusForbidden)

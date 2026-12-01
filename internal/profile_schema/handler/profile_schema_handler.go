@@ -459,7 +459,7 @@ func (psh *ProfileSchemaHandler) DeleteProfileSchemaAttributeByID(w http.Respons
 	schemaProvider := provider.NewProfileSchemaProvider()
 	schemaService := schemaProvider.GetProfileSchemaService()
 
-	err = schemaService.DeleteProfileSchemaAttributeByID(ctx, org.ID, attributeID)
+	err = schemaService.DeleteProfileSchemaAttributeByID(ctx, org.ID, attributeID, scope)
 
 	if err != nil {
 		utils.HandleError(w, err)

@@ -370,6 +370,13 @@ func TestDeleteProfileSchemaAttributeById(t *testing.T) {
 	attrs := env.addTraits(t, "traits.city")
 	ids := map[string]string{"scope": constants.Traits, "attrID": attrs[0].AttributeID}
 
+	// The attribute is not in the scope of the path, so it is kept.
+	otherScope := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.ApplicationData, "attrID": attrs[0].AttributeID})
+	assert.Equal(t, http.StatusNoContent, otherScope.Code)
+	kept := env.call(t, env.h.GetProfileSchemaAttributeByID, http.MethodGet, env.auth.ValidToken, "", "", ids)
+	assert.Equal(t, http.StatusOK, kept.Code)
+
 	first := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "", ids)
 	assert.Equal(t, http.StatusNoContent, first.Code)
 

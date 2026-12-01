@@ -62,7 +62,7 @@ type ProfileSchemaServiceInterface interface {
 		attributeName string, orgID string) (*model.ProfileSchemaAttribute, error)
 	UpdateProfileSchemaAttributeByID(ctx context.Context,
 		orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) error
-	DeleteProfileSchemaAttributeByID(ctx context.Context, orgID string, attributeID string) error
+	DeleteProfileSchemaAttributeByID(ctx context.Context, orgID string, attributeID string, scope string) error
 	SyncProfileSchema(ctx context.Context, orgID string) error
 	CreateSharingPolicy(ctx context.Context, initiator orgModel.Organization, scope, attributeID string,
 		req shareModel.PolicyRequest) (*shareModel.PolicyResponse, error)
@@ -596,6 +596,7 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 	ctx context.Context,
 	orgID string,
 	attributeID string,
+	scope string,
 ) error {
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
@@ -639,6 +640,13 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 			Description: fmt.Sprintf("Cannot delete attribute '%s' as it is an identity attribute. "+
 				"Manage it in the identity provider.", attribute.AttributeName),
 		}, http.StatusBadRequest)
+	}
+
+	// An attribute of another scope does not exist in this scope, so the delete is a no-op (idempotent).
+	if attribute.Scope != scope {
+		logger.Debug(fmt.Sprintf("Attribute with Id '%s' is not in scope '%s' of organization '%s', skipping delete",
+			attributeID, scope, orgID))
+		return nil
 	}
 
 	// If this attribute is referenced as a sub-attribute of a parent, block the deletion.

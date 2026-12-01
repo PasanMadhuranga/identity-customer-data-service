@@ -8,8 +8,8 @@ built from your checkout.
 
 ```bash
 make dist PLATFORMS="$(go env GOOS)/$(go env GOARCH)"
-unzip -q target/dist/cdd-*.zip -d ../cdd-local
-cd ../cdd-local/cdd-*/
+unzip -q target/dist/choreo-cdd-*.zip -d ../cdd-local
+cd ../cdd-local/choreo-cdd-*/
 ```
 
 ## Configure CDD
@@ -50,7 +50,7 @@ From the repository root, rebuild the binary into the pack and start it again.
 The configuration, secrets and database stay as they are:
 
 ```bash
-go build -o ../cdd-local/cdd-<platform>-<version>/bin/cdd ./cmd/cdd
+go build -o ../cdd-local/choreo-cdd-<version>/bin/cdd ./cmd/cdd
 ```
 
 ## Tests

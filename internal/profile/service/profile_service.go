@@ -66,6 +66,8 @@ type ProfilesServiceInterface interface {
 		profile profileModel.ProfileRequest, orgID string) (*profileModel.ProfileResponse, error)
 	UpdateProfile(ctx context.Context,
 		profileID string, orgID string, update profileModel.ProfileRequest) (*profileModel.ProfileResponse, error)
+	LinkProfile(ctx context.Context,
+		profileID string, orgID string, update profileModel.ProfileRequest) (*profileModel.ProfileResponse, error)
 	GetProfile(ctx context.Context, profileID string, orgID string) (*profileModel.ProfileResponse, error)
 	FindProfileByUserID(ctx context.Context, userID string, orgID string) (*profileModel.ProfileResponse, error)
 	GetAllProfilesWithFilterCursor(
@@ -241,11 +243,14 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 
 // ValidateProfileAgainstSchema checks that every identity attribute, trait and application data attribute
 // in the request is defined in the schema and matches its type and mutability; on update, mutability is
-// checked against the existing profile.
+// checked against the existing profile, and unchanged stored values are skipped.
 func ValidateProfileAgainstSchema(profile profileModel.ProfileRequest, existingProfile profileModel.Profile,
 	schema model.ProfileSchema, isUpdate bool) error {
 	// Validate identity attributes
 	for key, val := range profile.IdentityAttributes {
+		if isUpdate && storedUnchanged(existingProfile.IdentityAttributes, key, val) {
+			continue
+		}
 		if err := rejectIfFlattenedSubAttribute(key, "identity_attributes", schema.IdentityAttributes); err != nil {
 			return err
 		}
@@ -271,6 +276,9 @@ func ValidateProfileAgainstSchema(profile profileModel.ProfileRequest, existingP
 
 	// Validate traits
 	for key, val := range profile.Traits {
+		if isUpdate && storedUnchanged(existingProfile.Traits, key, val) {
+			continue
+		}
 		if err := rejectIfFlattenedSubAttribute(key, "traits", schema.Traits); err != nil {
 			return err
 		}
@@ -305,6 +313,12 @@ func ValidateProfileAgainstSchema(profile profileModel.ProfileRequest, existingP
 			}, http.StatusBadRequest)
 		}
 		for key, val := range attrs {
+			if isUpdate {
+				if stored, ok := getAppDataValue(existingProfile.ApplicationData, appID, key); ok &&
+					valuesEqualForMutability(stored, val) {
+					continue
+				}
+			}
 			if err := rejectIfFlattenedSubAttribute(key, "application_data",
 				schema.ApplicationData[appID]); err != nil {
 				return err
@@ -333,6 +347,12 @@ func ValidateProfileAgainstSchema(profile profileModel.ProfileRequest, existingP
 	}
 
 	return nil
+}
+
+// storedUnchanged reports whether a write leaves a stored value as it is.
+func storedUnchanged(stored map[string]interface{}, key string, val interface{}) bool {
+	old, ok := stored[key]
+	return ok && valuesEqualForMutability(old, val)
 }
 
 func validateAttributeValueAgainstSchema(attr model.ProfileSchemaAttribute, val, existingVal interface{}, isUpdate bool,
@@ -824,6 +844,22 @@ func (ps *ProfilesService) UpdateProfile(ctx context.Context,
 		})
 }
 
+// LinkProfile updates a profile as UpdateProfile does, and fails if a different user has the profile.
+func (ps *ProfilesService) LinkProfile(ctx context.Context,
+	profileID string, orgID string, updatedProfile profileModel.ProfileRequest) (*profileModel.ProfileResponse, error) {
+	return ps.writeProfile(ctx, profileID, orgID,
+		func(target *profileModel.Profile) (profileModel.ProfileRequest, error) {
+			if target.UserID != "" && target.UserID != updatedProfile.UserID {
+				return updatedProfile, errors2.NewClientError(errors2.ErrorMessage{
+					Code:        errors2.ProfileAlreadyLinked.Code,
+					Message:     errors2.ProfileAlreadyLinked.Message,
+					Description: errors2.ProfileAlreadyLinked.Description,
+				}, http.StatusConflict)
+			}
+			return updatedProfile, nil
+		})
+}
+
 // profileWriteAttempts is how many times a profile write runs in all.
 const profileWriteAttempts = 3
 
@@ -941,7 +977,7 @@ func writeUnderLock(ctx context.Context, profileID string, orgID string, schema 
 		if err != nil {
 			return err
 		}
-		if err := ValidateProfileAgainstSchema(request, *current, schema, true); err != nil {
+		if err := ValidateProfileAgainstSchema(request, *target, schema, true); err != nil {
 			return err
 		}
 		appData, err := ConvertAppData(request.ApplicationData)

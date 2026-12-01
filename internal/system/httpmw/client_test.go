@@ -40,6 +40,9 @@ func TestPublicAddress(t *testing.T) {
 		"fd12::1":         "",
 		"fe80::1":         "",
 		"2001:db8::1":     "",
+		"2001:2::1":       "",
+		"64:ff9b:1::1":    "",
+		"5f00::1":         "",
 		"not-an-address":  "",
 		"@unix-socket":    "",
 	} {

@@ -63,6 +63,9 @@ func Wrap(event Event, next http.HandlerFunc) http.HandlerFunc {
 
 // recordRequest writes the audit record of one request with the facts of its scope.
 func recordRequest(r *http.Request, event Event, sc *scope, outcome Outcome) {
+	if !shouldRecord() {
+		return
+	}
 	info := reqctx.From(r.Context())
 	handle, orgID := info.Org()
 	handle, orgID = resolveOrg(r.Context(), handle, orgID)

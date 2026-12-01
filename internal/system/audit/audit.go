@@ -126,6 +126,9 @@ func setOutput(out io.Writer, closer io.Closer, enabled bool) {
 // Log records an operation with no HTTP request. The actor is the actor of the request in ctx,
 // when there is one, and CDS itself otherwise.
 func Log(ctx context.Context, entry Entry) {
+	if !shouldRecord() {
+		return
+	}
 	info := reqctx.From(ctx)
 	actor := reqctx.Actor{Type: reqctx.ActorSystem, ID: SystemActorID}
 	if info != nil {

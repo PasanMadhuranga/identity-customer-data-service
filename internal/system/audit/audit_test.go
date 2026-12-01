@@ -264,3 +264,26 @@ func TestRecordNamesTheOrganizationByID(t *testing.T) {
 	assert.Equal(t, map[string]any{"handle": "carbon.super"}, records[0]["org"],
 		"an organization with no known ID keeps the handle")
 }
+
+func TestDisabledAuditSkipsTheOrganizationLookup(t *testing.T) {
+	var out bytes.Buffer
+	defer captureOutput(&out)()
+	current.mu.Lock()
+	current.enabled = false
+	current.mu.Unlock()
+	lookups := 0
+	previous := OrgIDOf
+	OrgIDOf = func(context.Context, string) (string, bool) {
+		lookups++
+		return "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d", true
+	}
+	defer func() { OrgIDOf = previous }()
+
+	Log(context.Background(), Entry{Event: ProfileMerge, Outcome: Succeeded(), OrgHandle: "carbon.super"})
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	handler := Wrap(ProfileDelete, authenticated(ok))
+	handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/profiles/p-1", nil))
+
+	assert.Zero(t, lookups)
+	assert.Empty(t, out.String())
+}

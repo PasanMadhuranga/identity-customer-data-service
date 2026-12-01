@@ -849,7 +849,8 @@ paths:
         The call is idempotent: deleting an attribute that does not exist also returns a 204.
         A shared or inherited attribute is read-only and gives a 403. An attribute that is a
         sub-attribute of another attribute cannot be deleted until it is removed from its
-        parent, which gives a 400.
+        parent, which gives a 400. An identity attribute cannot be deleted, which also gives
+        a 400.
 
         <br><b>Scope required:</b> `profile_schema:delete`
       operationId: deleteProfileSchemaAttribute

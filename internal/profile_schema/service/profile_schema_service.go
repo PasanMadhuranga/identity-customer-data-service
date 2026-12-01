@@ -636,8 +636,8 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		return errors2.NewClientError(errors2.ErrorMessage{
 			Code:    errors2.DeleteProfileSchema.Code,
 			Message: errors2.DeleteProfileSchema.Message,
-			Description: fmt.Sprintf("Cannot delete attribute '%s' as it is an identity attribute.",
-				attribute.AttributeName),
+			Description: fmt.Sprintf("Cannot delete attribute '%s' as it is an identity attribute. "+
+				"Manage it in the identity provider.", attribute.AttributeName),
 		}, http.StatusBadRequest)
 	}
 

@@ -163,7 +163,7 @@ Each audit record is one JSON line.
 | `outcome.result` | `succeeded`, `denied` (authentication or authorization refused it), `failed` |
 | `outcome.reason` | Stable code: `unauthenticated`, `forbidden`, the CDD error code of the response, `client_error`, or `server_error`. Absent on success. |
 | `outcome.status` | HTTP status. Absent for an operation with no request. |
-| `client` | `ip` and `user_agent` of the request. |
+| `client` | `ip` and `user_agent` of the request, only when the TCP peer is a public address. Behind a proxy, an ingress, or a load balancer, the peer is a private address, and the record has no `client`. CDD does not read forwarded headers. |
 | `details` | Data of the event. See the event tables. |
 
 An audit record does not hold profile attribute values, user names, tokens, or request bodies. It still holds data that
@@ -171,7 +171,7 @@ can identify a person or can be linked to one:
 
 - `actor.id` of a user (the token subject) and `details.user_id`.
 - Resource IDs, for example the profile ID in `target.id`.
-- `client.ip` and `client.user_agent`.
+- `client.ip` and `client.user_agent`, when the client connects directly from a public address.
 
 Treat the audit log as personal data: limit access to it, and set a retention period.
 

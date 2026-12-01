@@ -61,6 +61,7 @@ func serve(t *testing.T, method, pattern, target string, event Event,
 	request := httptest.NewRequest(method, target, nil)
 	request.Header.Set(httpmw.CorrelationIDHeader, "corr-1")
 	request.Header.Set("User-Agent", "test-agent")
+	request.RemoteAddr = publicPeer
 	httpmw.RequestContext(mux).ServeHTTP(httptest.NewRecorder(), request)
 
 	var records []map[string]any
@@ -99,7 +100,7 @@ func TestWrapRecordsSucceededWrite(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "user", "id": "user-1"}, record["actor"])
 	assert.Equal(t, map[string]any{"type": "profile", "id": "p-1"}, record["target"])
 	assert.Equal(t, map[string]any{"result": "succeeded", "status": float64(204)}, record["outcome"])
-	assert.Equal(t, "test-agent", record["client"].(map[string]any)["user_agent"])
+	assert.Equal(t, map[string]any{"ip": "8.8.4.4", "user_agent": "test-agent"}, record["client"])
 	assert.NotContains(t, record, "details")
 }
 
@@ -205,4 +206,38 @@ func TestWrapRecordsFailureWhenHandlerPanics(t *testing.T) {
 	assert.Equal(t, "profile.delete", record["event"])
 	outcome := record["outcome"].(map[string]any)
 	assert.Equal(t, "failed", outcome["result"])
+}
+
+// publicPeer is a public TCP peer address for the test requests.
+const publicPeer = "8.8.4.4:4711"
+
+func TestClientIsRecordedOnlyForPublicPeer(t *testing.T) {
+	for peer, recorded := range map[string]bool{
+		"8.8.4.4:4711":           true,
+		"10.0.0.7:4711":          false,
+		"127.0.0.1:4711":         false,
+		"100.64.1.2:4711":        false,
+		"[::1]:4711":             false,
+		"[fd00::1]:4711":         false,
+		"[2606:4700::1111]:4711": true,
+	} {
+		t.Run(peer, func(t *testing.T) {
+			var out bytes.Buffer
+			defer captureOutput(&out)()
+			mux := http.NewServeMux()
+			mux.HandleFunc("DELETE /profiles/{profileId}", Wrap(ProfileDelete, authenticated(
+				func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })))
+			request := httptest.NewRequest(http.MethodDelete, "/profiles/p-1", nil)
+			request.RemoteAddr = peer
+			httpmw.RequestContext(mux).ServeHTTP(httptest.NewRecorder(), request)
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &record))
+			if recorded {
+				assert.Contains(t, record, "client")
+			} else {
+				assert.NotContains(t, record, "client", "a private peer is a proxy, not the client")
+			}
+		})
+	}
 }

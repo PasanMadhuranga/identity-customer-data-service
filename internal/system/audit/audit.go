@@ -46,6 +46,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/httpmw"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/reqctx"
 )
@@ -170,8 +171,12 @@ func write(info *reqctx.Info, event Event, actor reqctx.Actor, orgHandle, orgID,
 	if orgHandle != "" || orgID != "" {
 		rec.Org = &orgRef{Handle: orgHandle, ID: orgID}
 	}
-	if ip, userAgent := info.Client(); ip != "" || userAgent != "" {
-		rec.Client = &clientRef{IP: ip, UserAgent: userAgent}
+	// The client is recorded only when the TCP peer is a public address. A private peer is a proxy,
+	// an ingress, or a load balancer, not the client. The user agent is recorded only with the address.
+	if ip, userAgent := info.Client(); ip != "" {
+		if peer, ok := httpmw.PublicAddress(ip); ok {
+			rec.Client = &clientRef{IP: peer, UserAgent: userAgent}
+		}
 	}
 
 	var line bytes.Buffer

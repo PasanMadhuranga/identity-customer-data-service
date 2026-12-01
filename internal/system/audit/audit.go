@@ -138,7 +138,28 @@ func Log(ctx context.Context, entry Entry) {
 	if entry.OrgID != "" {
 		orgID = entry.OrgID
 	}
+	handle, orgID = resolveOrg(ctx, handle, orgID)
 	write(info, entry.Event, actor, handle, orgID, entry.TargetID, entry.Outcome, entry.Details)
+}
+
+// OrgIDOf returns the ID of the organization with the handle, and whether CDD knows it. The server
+// sets it at start. The audit package does not import the organization package, so the lookup is a
+// hook, as for the sub organization resolver of the dispatcher.
+var OrgIDOf func(ctx context.Context, handle string) (string, bool)
+
+// resolveOrg returns the organization of a record. A record names the organization by its ID only.
+// When the ID is not known, for example for a request to a handle that CDD does not know, the record
+// keeps the handle.
+func resolveOrg(ctx context.Context, handle, orgID string) (string, string) {
+	if orgID == "" && handle != "" && OrgIDOf != nil {
+		if id, ok := OrgIDOf(ctx, handle); ok && id != "" {
+			orgID = id
+		}
+	}
+	if orgID != "" {
+		return "", orgID
+	}
+	return handle, ""
 }
 
 // shouldRecord reports whether the audit log is on. CDS audits only the operations that change

@@ -65,6 +65,7 @@ func Wrap(event Event, next http.HandlerFunc) http.HandlerFunc {
 func recordRequest(r *http.Request, event Event, sc *scope, outcome Outcome) {
 	info := reqctx.From(r.Context())
 	handle, orgID := info.Org()
+	handle, orgID = resolveOrg(r.Context(), handle, orgID)
 
 	sc.mu.Lock()
 	targetID, details := sc.targetID, sc.details

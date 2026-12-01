@@ -241,3 +241,26 @@ func TestClientIsRecordedOnlyForPublicPeer(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordNamesTheOrganizationByID(t *testing.T) {
+	previous := OrgIDOf
+	OrgIDOf = func(_ context.Context, handle string) (string, bool) {
+		if handle == "carbon.super" {
+			return "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d", true
+		}
+		return "", false
+	}
+	defer func() { OrgIDOf = previous }()
+
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	records := serve(t, "DELETE", "/profiles/{profileId}", "/profiles/p-1", ProfileDelete, authenticated(ok))
+	require.Len(t, records, 1)
+	assert.Equal(t, map[string]any{"id": "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d"}, records[0]["org"],
+		"a known organization is named by its ID only")
+
+	OrgIDOf = func(context.Context, string) (string, bool) { return "", false }
+	records = serve(t, "DELETE", "/profiles/{profileId}", "/profiles/p-1", ProfileDelete, authenticated(ok))
+	require.Len(t, records, 1)
+	assert.Equal(t, map[string]any{"handle": "carbon.super"}, records[0]["org"],
+		"an organization with no known ID keeps the handle")
+}

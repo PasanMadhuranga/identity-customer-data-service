@@ -143,7 +143,7 @@ Each audit record is one JSON line.
   "event": "profile.update",
   "action": "update",
   "correlation_id": "8fa8f0b5-263d-4876-9480-8b4666cd20c0",
-  "org": { "handle": "carbon.super" },
+  "org": { "id": "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d" },
   "actor": { "type": "user", "id": "a91904ff-155a-4f34-ab93-99b6cf0c818a" },
   "target": { "type": "profile", "id": "3f6c2a1e-5d0b-4f0e-8a51-0c8f1f1d2b77" },
   "outcome": { "result": "succeeded", "status": 200 }
@@ -156,7 +156,7 @@ Each audit record is one JSON line.
 | `id` | Unique ID of the record. |
 | `event` | `<target.type>.<action>` |
 | `action` | `create`, `update`, `delete`, `sync`, `link`, `merge`, `resolve` |
-| `org` | Organization of the request: `handle`, and `id` for a sub organization path or a worker operation. |
+| `org` | Organization of the request, by its `id`. When CDD has no ID for the handle of the path, for example for a request to an unknown organization, the record has the `handle` instead. |
 | `actor.type` | `user`, `application`, `admin_credentials` (the admin credentials of the deployment, for example the Identity Server extension), `system` (CDD itself), `anonymous` |
 | `actor.id` | Token subject (`user`), client ID (`application`), or `cds` (`system`). Absent for `admin_credentials` and `anonymous`, and for a `user` whose token has no subject. Never a user name. |
 | `target` | Resource type, and the resource ID when the operation has one target. |

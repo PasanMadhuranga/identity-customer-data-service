@@ -1,0 +1,182 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Package purge removes the values of deleted profile schema attributes from the profiles.
+//
+// Deleting an attribute removes only its schema row. Its values stay on every profile that holds one, so the
+// delete records an attribute purge, a background job (internal/system/jobs), and the job removes the values, a
+// batch of profiles at a time. Until the job is done, the values are hidden from reads, and an attribute of the
+// same name cannot be created, so that the old values never come back under a new attribute.
+package purge
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
+)
+
+// JobType is the background job type of an attribute purge.
+const JobType = "attribute_purge"
+
+// Task is an attribute purge: the attributes of one scope, and of one application for application data, whose
+// values are removed from the profiles of every organization under the primary organization.
+type Task struct {
+	JobID        string
+	OrgID        string
+	PrimaryOrgID string
+	Scope        string
+	// ApplicationIdentifier is the application of application data, and empty for another scope.
+	ApplicationIdentifier string
+	// AttributeNames are full attribute names, such as "traits.tier".
+	AttributeNames []string
+}
+
+// payload is what the job of a purge stores.
+type payload struct {
+	Scope                 string   `json:"scope"`
+	ApplicationIdentifier string   `json:"application_identifier,omitempty"`
+	AttributeNames        []string `json:"attribute_names"`
+}
+
+// Progress is how far a purge got: the last profile it finished, in the organization it was in.
+type Progress struct {
+	OrgID     string `json:"org_id"`
+	ProfileID string `json:"profile_id"`
+}
+
+// TaskOf reads the purge of a job.
+func TaskOf(job jobs.Job) (Task, error) {
+	var p payload
+	if err := json.Unmarshal([]byte(job.Payload), &p); err != nil {
+		return Task{}, fmt.Errorf("read the attribute purge of job %s: %w", job.JobID, err)
+	}
+	return Task{JobID: job.JobID, OrgID: job.OrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: p.Scope,
+		ApplicationIdentifier: p.ApplicationIdentifier, AttributeNames: p.AttributeNames}, nil
+}
+
+// ProgressOf reads the progress of a job. A run that has not started has none.
+func ProgressOf(job jobs.Job) (Progress, error) {
+	var progress Progress
+	if job.Progress == "" {
+		return progress, nil
+	}
+	if err := json.Unmarshal([]byte(job.Progress), &progress); err != nil {
+		return progress, fmt.Errorf("read the progress of job %s: %w", job.JobID, err)
+	}
+	return progress, nil
+}
+
+// Encode writes the progress of a purge as its job stores it.
+func (p Progress) Encode() string {
+	encoded, _ := json.Marshal(p)
+	return string(encoded)
+}
+
+func encodePayload(task Task) string {
+	encoded, _ := json.Marshal(payload{Scope: task.Scope, ApplicationIdentifier: task.ApplicationIdentifier,
+		AttributeNames: task.AttributeNames})
+	return string(encoded)
+}
+
+// Record records the purge of the values of the attributes of a scope. It runs in the transaction of ctx when
+// there is one, so that the purge is recorded with the delete that needs it. A purge never merges into another:
+// each delete has its own.
+func Record(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifier string,
+	names []string) (Task, error) {
+	task := Task{OrgID: orgID, PrimaryOrgID: primaryOrgID, Scope: scope,
+		ApplicationIdentifier: applicationIdentifier, AttributeNames: names}
+	if len(names) == 0 {
+		return task, nil
+	}
+	job, err := jobs.Enqueue(ctx, JobType, "", orgID, primaryOrgID, encodePayload(task))
+	if err != nil {
+		return task, err
+	}
+	task.JobID = job.JobID
+	return task, nil
+}
+
+// TasksOfPrimaryOrg returns the purges of every organization under a primary organization, pending or failed.
+func TasksOfPrimaryOrg(ctx context.Context, primaryOrgID string) ([]Task, error) {
+	list, err := jobs.OfTree(ctx, primaryOrgID, JobType)
+	if err != nil {
+		return nil, err
+	}
+	tasks := make([]Task, 0, len(list))
+	for _, job := range list {
+		task, err := TaskOf(job)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
+}
+
+// IsPending reports whether a purge of the attribute is pending under the primary organization. An attribute of
+// that name cannot be created until it is done.
+func IsPending(ctx context.Context, primaryOrgID, scope, applicationIdentifier, name string) (bool, error) {
+	tasks, err := TasksOfPrimaryOrg(ctx, primaryOrgID)
+	if err != nil {
+		return false, err
+	}
+	for _, task := range tasks {
+		if task.Scope == scope && task.ApplicationIdentifier == applicationIdentifier &&
+			slices.Contains(task.AttributeNames, name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Cancel removes attributes from the pending purges of a scope, so that their values are kept. It is for the
+// identity attributes the identity server reports again: it owns their values and sends them anew. A purge that
+// is running stops at its next profile.
+func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	tasks, err := TasksOfPrimaryOrg(ctx, primaryOrgID)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if task.Scope != scope {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(task.AttributeNames), func(name string) bool {
+			return slices.Contains(names, name)
+		})
+		switch {
+		case len(kept) == len(task.AttributeNames):
+			continue
+		case len(kept) == 0:
+			err = jobs.Delete(ctx, task.JobID)
+		default:
+			task.AttributeNames = kept
+			err = jobs.UpdatePayload(ctx, task.JobID, encodePayload(task))
+		}
+		if err != nil {
+			return fmt.Errorf("cancel the purge of %v in job %s: %w", names, task.JobID, err)
+		}
+	}
+	return nil
+}

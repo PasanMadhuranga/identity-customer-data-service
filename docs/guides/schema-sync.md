@@ -63,4 +63,6 @@ When CDD is first enabled for an organisation (`cds_enabled` config flag), an in
 
 ## Relationship to profile data
 
-Schema attributes define the allowed shape of `identity_attributes`, `traits`, and `application_data` on profiles. Schema sync only affects the schema definition — it does not modify existing profile data. However, after sync the updated merge strategies and mutability rules apply to all subsequent profile writes and unification runs.
+Schema attributes define the allowed shape of `identity_attributes`, `traits`, and `application_data` on profiles. Schema sync changes the schema definition; after sync the updated merge strategies and mutability rules apply to all subsequent profile writes and unification runs.
+
+An identity attribute that IS no longer reports is deleted from the schema, and an attribute purge, a [background job](../concepts/background-jobs.md), removes its values from the profiles. If IS reports the attribute again before the purge is done, the purge is cancelled and the values stay. See [Deleting an attribute](../concepts/profile-schema.md#deleting-an-attribute).

@@ -101,6 +101,13 @@ func invalidateOwnedSchema(ctx context.Context, orgID string) {
 	ownedSchemaCache.invalidate(context.WithoutCancel(ctx), orgID)
 }
 
+// InvalidateProfileSchemaCacheOf drops the cached schema attributes of one organization on this node. The cache
+// of each node keeps a schema for up to ProfileSchemaCacheTTL, so a reader that must see a change made on
+// another node, or made in a transaction that commits after the store invalidated the cache, drops it first.
+func InvalidateProfileSchemaCacheOf(ctx context.Context, orgID string) {
+	invalidateOwnedSchema(ctx, orgID)
+}
+
 // InvalidateProfileSchemaCache drops the cached schema attributes of every organization.
 func InvalidateProfileSchemaCache() {
 	ownedSchemaCache.clear(context.Background())

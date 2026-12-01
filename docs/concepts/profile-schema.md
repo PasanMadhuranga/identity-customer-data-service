@@ -89,6 +89,34 @@ The following attributes are built into every profile regardless of the org sche
 
 ---
 
+## Deleting an attribute
+
+Deleting an attribute removes it from the schema at once. Its values on the profiles are removed in the background by an attribute purge, a [background job](background-jobs.md):
+
+- The delete records the purge in the same transaction, as a row of `background_jobs` of type `attribute_purge`. A whole-scope or whole-schema delete records one purge per scope, and per application for `application_data`.
+- The purge covers every organization under the primary organization, because a shared or inherited attribute leaves values in sub organizations too. An organization that defines its own attribute of the same name keeps its values.
+- Until the purge is done, reads leave the values out, and a profile filter on the attribute matches no profile. Each node keeps the pending purges in memory, loaded from the job table at start and on every check, so this costs no query on a read. Another node learns of a delete within 30 seconds.
+- Until the purge is done, an attribute of the same name cannot be created, or another attribute renamed to it: the request fails with `409 CDS-13007`. The new attribute would otherwise take up the old values.
+
+An identity attribute that the identity server stops reporting is deleted and purged the same way. If the identity server reports it again before the purge is done, the purge is cancelled and the values stay, since the identity server owns them. The purge stops at the next profile: no profile loses a value once the cancel is stored.
+
+### How a purge runs
+
+The [background job runner](background-jobs.md#the-runner) starts the purge, holds its lease, stores its progress and retries it after a failure. The purge itself:
+
+- reads the profiles of each organization in batches of 500 in profile ID order, merged profiles included, and stores the last profile it finished after each batch;
+- rewrites only the rows that hold a value, each in a transaction of its own under the same lock a profile write takes, and keeps the profile's update time;
+- deletes the blocking keys that identity resolution keeps for the attribute in each organization, which hold the values too; the unification rules on the attribute went with it;
+- reads the attributes of its job again in each of those transactions, so that a cancel stops it at the next profile;
+- pauses 50 ms between batches, so that it never crowds out other work;
+- logs at `INFO` when it starts, every 100,000 profiles, and the number of profiles it changed.
+
+On PostgreSQL, a purge reads about 500 profiles every 160 ms, pause included: about 11 minutes for 2,000,000 profiles, growing linearly.
+
+A database created before the `background_jobs` table was added keeps working without it: deleting, creating and renaming attributes and the schema sync work as before, the values of a deleted attribute stay on the profiles, and the server logs a warning. Once the table is created from `dbscripts/`, the purge works within 30 seconds, without a restart.
+
+---
+
 ## Schema synchronisation with IS
 
 When a claim is added, updated, or deleted in Identity Server, CDD receives a schema sync event and reconciles its local schema accordingly. This keeps `identity_attributes` in CDD aligned with IS claim dialects.

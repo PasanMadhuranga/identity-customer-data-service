@@ -366,6 +366,11 @@ var (
 		Message: "Attribute add/update not supported.",
 	}
 
+	AttributeValuesBeingRemoved = ErrorMessage{
+		Code:    errorPrefix + "13007",
+		Message: "The values of a deleted attribute of this name are still being removed.",
+	}
+
 	ConsentCatValidation = ErrorMessage{
 		Code:    errorPrefix + "14001",
 		Message: "Consent category validation failed",

@@ -60,6 +60,7 @@ covers configuration, certificates, secrets and running CDD as a service.
 | [Unification Rules](concepts/unification-rules.md) | Rule structure, strict and tolerant matching, evidence strength, priority, rejections |
 | [How Unification Works](concepts/how-unification-works.md) | The full merge pipeline — blocking index, per-attribute comparison, scoring, merge cases, data merging |
 | [Organizations (B2B)](concepts/organizations.md) | Sub-organizations, which of them use CDD, and sharing schema attributes and unification rules down the tree |
+| [Background Jobs](concepts/background-jobs.md) | Durable work such as the purge of deleted attribute values: the runner, leases, progress, merging, retries |
 
 ## Guides
 

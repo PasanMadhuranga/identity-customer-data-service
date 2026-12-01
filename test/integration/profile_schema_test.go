@@ -30,6 +30,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 	"github.com/wso2/identity-customer-data-service/test/integration/utils"
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
@@ -124,6 +125,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 				SuperTenantOrg.ID,
 				constants.IdentityAttributes,
 			)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_InvalidScope_ShouldFail", func(t *testing.T) {
@@ -236,6 +238,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 			require.True(t, webThemeFound, "web-app theme attribute not found")
 
 			_ = svc.DeleteProfileSchema(context.Background(), SuperTenantOrg.ID)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_SameAttributeNameSameApp_ShouldFail", func(t *testing.T) {
@@ -283,6 +286,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 			)
 
 			_ = svc.DeleteProfileSchema(context.Background(), SuperTenantOrg.ID)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_TooDeepAttribute_ShouldFail", func(t *testing.T) {
@@ -323,6 +327,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 				SuperTenantOrg.ID,
 				constants.IdentityAttributes,
 			)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_ValidSubAttribute_ShouldSucceed", func(t *testing.T) {
@@ -368,6 +373,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 				SuperTenantOrg.ID,
 				constants.IdentityAttributes,
 			)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_InvalidSubAttribute_ShouldFail", func(t *testing.T) {
@@ -418,6 +424,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 				SuperTenantOrg.ID,
 				constants.IdentityAttributes,
 			)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 
 		t.Run("Add_MaxDepthHierarchy_ShouldSucceed", func(t *testing.T) {
@@ -493,6 +500,7 @@ func Test_ProfileSchemaService(t *testing.T) {
 
 			//  Everything should pass, proving depth=4 hierarchy works correctly
 			_ = svc.DeleteProfileSchemaAttributesByScope(context.Background(), SuperTenantOrg.ID, constants.Traits)
+			workers.RunBackgroundJobsOnce(context.Background())
 		})
 	})
 
@@ -661,5 +669,6 @@ func Test_ProfileSchemaService(t *testing.T) {
 			SuperTenantOrg.ID,
 			constants.IdentityAttributes,
 		)
+		workers.RunBackgroundJobsOnce(context.Background())
 	})
 }

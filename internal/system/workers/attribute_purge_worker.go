@@ -1,0 +1,240 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	irStore "github.com/wso2/identity-customer-data-service/internal/identity_resolution/store"
+	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
+	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
+	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
+	"github.com/wso2/identity-customer-data-service/internal/system/log"
+)
+
+// The attribute purge is the background job that removes the values of deleted schema attributes from the
+// profiles. The jobs runner claims it, renews its lease, and retries it after a failure; the handler here walks
+// the profiles of each organization of the tree, a batch at a time, and stores its progress after each batch.
+const (
+	// attributePurgeBatchSize is how many profiles one step of a purge reads.
+	attributePurgeBatchSize = 500
+	// attributePurgePause is the pause between two steps, so that a purge never crowds out other work.
+	attributePurgePause = 50 * time.Millisecond
+	// attributePurgeProgressEvery is how many profiles a purge reads between two progress logs.
+	attributePurgeProgressEvery = 100000
+)
+
+func init() {
+	jobs.Register(purge.JobType, attributePurgeHandler{})
+}
+
+// StartBackgroundJobWorker starts the background job runner of this node. StopBackgroundJobWorker stops it.
+func StartBackgroundJobWorker() {
+	jobs.Start()
+	log.GetLogger().Info(fmt.Sprintf("Background job runner started. It checks every %s", jobs.Check))
+}
+
+// StopBackgroundJobWorker stops the background job runner and waits for it. A job cut off by the stop resumes
+// from its progress once its lease ends.
+func StopBackgroundJobWorker(ctx context.Context) error {
+	if err := jobs.Stop(ctx); err != nil {
+		return ErrShutdownIncomplete
+	}
+	return nil
+}
+
+// RunBackgroundJobsOnce does one check of the runner in the caller's goroutine, and runs every job no other node
+// holds until each is done, failed or lost.
+func RunBackgroundJobsOnce(ctx context.Context) {
+	jobs.RunOnce(ctx)
+}
+
+type attributePurgeHandler struct{}
+
+// Refresh loads the pending purges into the memory of this node, with the organizations each covers, so that
+// reads hide their values.
+func (attributePurgeHandler) Refresh(ctx context.Context, list []jobs.Job) {
+	tasks := make([]purge.Task, 0, len(list))
+	orgsByJob := make(map[string][]string, len(list))
+	for _, job := range list {
+		task, err := purge.TaskOf(job)
+		if err != nil {
+			log.GetLogger().Debug(fmt.Sprintf("Could not read attribute purge %s", job.JobID), log.Error(err))
+			continue
+		}
+		orgs, err := purge.OrgsOf(ctx, task)
+		if err != nil {
+			log.GetLogger().Debug(fmt.Sprintf("Could not read the organizations of attribute purge %s", job.JobID),
+				log.Error(err))
+			orgs = []string{task.OrgID}
+		}
+		tasks = append(tasks, task)
+		orgsByJob[task.JobID] = orgs
+	}
+	purge.SetPending(tasks, func(task purge.Task) []string { return orgsByJob[task.JobID] })
+}
+
+// Run removes the values from the profiles of each organization of the tree, from the progress of the job.
+func (attributePurgeHandler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error {
+	logger := log.GetLogger()
+	task, err := purge.TaskOf(*job)
+	if err != nil {
+		return err
+	}
+	progress, err := purge.ProgressOf(*job)
+	if err != nil {
+		return err
+	}
+	orgs, err := purge.OrgsOf(ctx, task)
+	if err != nil {
+		return err
+	}
+	logger.Info(fmt.Sprintf("Attribute purge %s started: removing the values of %v from the profiles of %d "+
+		"organizations, from organization %q profile %q", task.JobID, task.AttributeNames, len(orgs),
+		progress.OrgID, progress.ProfileID))
+
+	run := &attributePurgeRun{task: task, progress: progress, save: save}
+	for i, orgID := range orgs {
+		if orgID < run.progress.OrgID {
+			continue
+		}
+		after := ""
+		if orgID == run.progress.OrgID {
+			after = run.progress.ProfileID
+		}
+		if err := run.purgeOrg(ctx, orgID, after); err != nil {
+			return err
+		}
+		if i+1 < len(orgs) {
+			run.progress = purge.Progress{OrgID: orgs[i+1]}
+			if err := run.saveProgress(); err != nil {
+				return err
+			}
+		}
+	}
+	logger.Info(fmt.Sprintf("Attribute purge %s removed the values of %v from %d profiles", task.JobID,
+		run.task.AttributeNames, run.changed))
+	return nil
+}
+
+// attributePurgeRun is one run of a purge.
+type attributePurgeRun struct {
+	task     purge.Task
+	progress purge.Progress
+	save     jobs.SaveFunc
+	changed  int
+}
+
+// saveProgress stores the progress, and takes up the attributes still to purge, which a cancel can have changed.
+func (r *attributePurgeRun) saveProgress() error {
+	stored, err := r.save(r.progress.Encode())
+	if err != nil {
+		return err
+	}
+	task, err := purge.TaskOf(*stored)
+	if err != nil {
+		return err
+	}
+	r.task = task
+	return nil
+}
+
+// purgeOrg removes the values from the profiles of one organization, after profile after.
+func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) error {
+	logger := log.GetLogger()
+	read := 0
+	// The schema cache of this node can predate the delete, which may have run on another node. A cached schema
+	// that still has the attribute would make the purge skip the organization, so the organization that owned it
+	// and this one are read afresh.
+	schemaStore.InvalidateProfileSchemaCacheOf(ctx, r.task.OrgID)
+	schemaStore.InvalidateProfileSchemaCacheOf(ctx, orgID)
+	attrs, err := schemaService.GetEffectiveProfileSchemaAttributes(ctx, orgID)
+	if err != nil {
+		return fmt.Errorf("read the schema of organization %s: %w", orgID, err)
+	}
+	// The blocking keys of identity resolution hold the values too, by attribute name. The unification rules on
+	// a deleted attribute went with it, so no rule reads these keys any more.
+	for _, name := range undefinedNames(attrs, r.task) {
+		if err := irStore.DeleteBlockingKeysByAttribute(ctx, orgID, name); err != nil {
+			return fmt.Errorf("delete the blocking keys of %s in organization %s: %w", name, orgID, err)
+		}
+	}
+	for {
+		names := undefinedNames(attrs, r.task)
+		if len(names) == 0 {
+			return nil
+		}
+		batch, err := purge.PurgeBatch(ctx, r.task, orgID, names, after, attributePurgeBatchSize)
+		r.changed += batch.Changed
+		if errors.Is(err, purge.ErrTaskStopped) {
+			// A cancel took some or all of the attributes. The progress stays, so the batch is read again with the
+			// attributes left; the profiles already purged hold no value and are skipped. A job that is gone
+			// stops here.
+			if err := r.saveProgress(); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("purge organization %s: %w", orgID, err)
+		}
+		if len(batch.ProfileIDs) == 0 {
+			return nil
+		}
+		after = batch.ProfileIDs[len(batch.ProfileIDs)-1]
+		r.progress = purge.Progress{OrgID: orgID, ProfileID: after}
+		if err := r.saveProgress(); err != nil {
+			return err
+		}
+		read += len(batch.ProfileIDs)
+		if read%attributePurgeProgressEvery < attributePurgeBatchSize {
+			logger.Info(fmt.Sprintf("Attribute purge %s has read %d profiles of organization %s and changed %d",
+				r.task.JobID, read, orgID, r.changed))
+		}
+		if len(batch.ProfileIDs) < attributePurgeBatchSize {
+			return nil
+		}
+		select {
+		case <-time.After(attributePurgePause):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// undefinedNames returns the attributes of the purge that the schema of an organization, attrs, does not define.
+// An organization that defines an attribute of the same name, as its own or shared, keeps its values.
+func undefinedNames(attrs []schemaModel.ProfileSchemaAttribute, task purge.Task) []string {
+	names := make([]string, 0, len(task.AttributeNames))
+	for _, name := range task.AttributeNames {
+		defined := slices.ContainsFunc(attrs, func(attr schemaModel.ProfileSchemaAttribute) bool {
+			return attr.AttributeName == name && attr.ApplicationIdentifier == task.ApplicationIdentifier
+		})
+		if !defined {
+			names = append(names, name)
+		}
+	}
+	return names
+}

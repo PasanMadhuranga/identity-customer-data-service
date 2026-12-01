@@ -42,6 +42,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile/provider"
 	profileService "github.com/wso2/identity-customer-data-service/internal/profile/service"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
@@ -238,6 +239,16 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 		consentIDs = parseCommaSeparatedOrRepeated(r.URL.Query()["consentCategoryId"])
 	}
 
+	// A filter on an attribute whose values are being removed matches no profile: reads hide those values, so a
+	// filter must not select profiles by them.
+	if filtersOnPendingPurge(org.ID, filters, fuzzyFilters) {
+		utils.RespondJSON(w, http.StatusOK, model.ProfileListAPIResponse{
+			Pagination: pagination.Pagination{PageSize: limit},
+			Items:      []model.ProfileListResponse{},
+		}, constants.ProfileResource)
+		return
+	}
+
 	profilesProvider := provider.NewProfilesProvider()
 	profilesService := profilesProvider.GetProfilesService()
 
@@ -283,6 +294,9 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 			utils.HandleError(w, fuzzyErr)
 			return
 		}
+		for i := range fuzzyResults {
+			profileService.HidePendingPurges(org.ID, &fuzzyResults[i].Profile)
+		}
 
 		if !isSystemApp {
 			searchedOn := append(append([]string{}, fuzzyFilters...), filters...)
@@ -324,6 +338,10 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
+	}
+
+	for i := range profiles {
+		profileService.HidePendingPurges(org.ID, &profiles[i])
 	}
 
 	visible := profiles
@@ -1792,6 +1810,7 @@ func checkApplicationDataWrite(caller callerApp, appData map[string]interface{})
 // caller sent.
 func filterProfileForCaller(ctx context.Context, r *http.Request, orgID string, caller callerApp,
 	profile *model.ProfileResponse) (*model.ProfileResponse, error) {
+	profileService.HidePendingPurges(orgID, profile)
 	profile.ApplicationData = profileService.FilterApplicationData(
 		profile.ApplicationData,
 		caller.appIdentifier,
@@ -1926,4 +1945,17 @@ func buildFuzzyResponseItems(
 		items = append(items, profileRes)
 	}
 	return items
+}
+
+// filtersOnPendingPurge reports whether a filter term tests an attribute whose values are being removed.
+func filtersOnPendingPurge(orgID string, filterSets ...[]string) bool {
+	for _, filters := range filterSets {
+		for _, filter := range filters {
+			if field, _, ok := strings.Cut(strings.TrimSpace(filter), " "); ok &&
+				purge.FilterOnPending(orgID, field) {
+				return true
+			}
+		}
+	}
+	return false
 }

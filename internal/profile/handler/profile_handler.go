@@ -971,8 +971,6 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	audit.AddDetail(ctx, "sync_event", profileSync.Event)
 	identityClaims := profileSync.Claims
 	orgHandle := profileSync.OrgHandle
-	// The body names the organization of the user, which can differ from the organization of the path.
-	audit.AddDetail(ctx, "synced_org", orgHandle)
 
 	if orgHandle == "" {
 		// orgHandle = utils.ExtractOrgHandleFromPath(request)

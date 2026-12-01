@@ -54,7 +54,7 @@ func valueTuples(rows [][]interface{}) (string, []interface{}) {
 // AddProfileSchemaAttributesForScope adds multiple profile schema attributes.
 func AddProfileSchemaAttributesForScope(ctx context.Context,
 	attrs []model.ProfileSchemaAttribute, scope, orgID string) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	logger := log.GetLogger()
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	if err != nil {
@@ -380,7 +380,7 @@ func GetProfileSchemaAttributesByIDs(ctx context.Context,
 
 // DeleteProfileSchemaAttributeByID deletes a specific profile schema attribute by its ID for a given organization.
 func DeleteProfileSchemaAttributeByID(ctx context.Context, orgID, attributeID string) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -419,7 +419,7 @@ func DeleteProfileSchemaAttributeByID(ctx context.Context, orgID, attributeID st
 
 // DeleteProfileSchemaAttributes deletes all profile schema attributes for a given organization and scope.
 func DeleteProfileSchemaAttributes(ctx context.Context, orgID, scope string) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -460,7 +460,7 @@ func DeleteProfileSchemaAttributes(ctx context.Context, orgID, scope string) err
 // transaction.
 func PatchProfileSchemaAttributesForScope(ctx context.Context,
 	orgID string, scope string, updates []model.ProfileSchemaAttribute) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	logger := log.GetLogger()
@@ -580,7 +580,7 @@ func PatchProfileSchemaAttributesForScope(ctx context.Context,
 
 // DeleteProfileSchema deletes all profile schema attributes for a given organization.
 func DeleteProfileSchema(ctx context.Context, orgID string) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -653,7 +653,7 @@ func mapRowToProfileAttribute(row map[string]interface{}) model.ProfileSchemaAtt
 // transaction: it updates existing rows in place, so their IDs and dependent rows stay, inserts new ones and
 // deletes the attributes that are no longer present.
 func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute) error {
-	defer invalidateOwnedSchema(orgID)
+	defer invalidateOwnedSchema(ctx, orgID)
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()
 	if err != nil {

@@ -40,15 +40,21 @@ var (
 )
 
 type registeredCache struct {
-	cache      *Cache
+	cache      configurable
 	defaultTTL time.Duration
 }
 
-// New creates a cache with a name, and registers it so that Configure can set it from the
-// cache section of the deployment configuration. Until Configure runs, the cache is used with
-// defaultTTL.
-func New(name string, defaultTTL time.Duration) *Cache {
-	c := NewCache(defaultTTL)
+// configurable is the part of Cache[T] that Configure uses, for caches of any value type.
+type configurable interface {
+	configure(cacheType string, enabled bool, ttl time.Duration)
+	settings() (bool, time.Duration)
+}
+
+// New creates a cache with a name for values of type T, and registers it so that Configure can
+// set it from the cache section of the deployment configuration. Until Configure runs, the cache
+// is an enabled in-memory cache with defaultTTL.
+func New[T any](name string, defaultTTL time.Duration) *Cache[T] {
+	c := newCache[T](name, defaultTTL)
 	registryMutex.Lock()
 	defer registryMutex.Unlock()
 	registered[name] = append(registered[name], registeredCache{cache: c, defaultTTL: defaultTTL})
@@ -75,7 +81,10 @@ type Setting struct {
 // means enabled. Configure drops every cached entry.
 func Configure(cfg config.CacheConfig) ([]Setting, error) {
 	cacheType := strings.ToLower(strings.TrimSpace(cfg.Type))
-	if cacheType != "" && cacheType != TypeInMemory {
+	if cacheType == "" {
+		cacheType = TypeInMemory
+	}
+	if cacheType != TypeInMemory {
 		return nil, fmt.Errorf("cache.type %q is not supported; the only type is %q", cfg.Type, TypeInMemory)
 	}
 
@@ -103,7 +112,7 @@ func Configure(cfg config.CacheConfig) ([]Setting, error) {
 			if entry.TTLSeconds > 0 {
 				ttl = time.Duration(entry.TTLSeconds) * time.Second
 			}
-			rc.cache.configure(enabled, ttl)
+			rc.cache.configure(cacheType, enabled, ttl)
 		}
 		enabled, ttl := registered[name][0].cache.settings()
 		settings = append(settings, Setting{Name: name, Enabled: enabled, TTL: ttl})

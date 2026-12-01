@@ -353,8 +353,8 @@ func (a AdminConfigService) UpdateAdminConfig(ctx context.Context,
 
 	// Drop the cached origins so this process serves the new list at once. Other replicas
 	// pick it up once their cached entry expires.
-	corsOrigins.invalidate(org.ID)
-	corsOrgIDs.forget(org.Handle)
+	corsOrigins.invalidate(ctx, org.ID)
+	corsOrgIDs.forget(ctx, org.Handle)
 
 	if !sysconfig.OrganizationManagementEnabled() {
 		return nil

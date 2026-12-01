@@ -203,41 +203,44 @@ func TestInvalidateProfileSchemaCacheDropsEveryOrganization(t *testing.T) {
 }
 
 func TestCachedSchemaExpiresAfterTheTTL(t *testing.T) {
-	c := newSchemaCache(cache.NewCache(20 * time.Millisecond))
-	c.set("org", []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}, c.currentGeneration())
-	_, found := c.get("org")
+	ctx := context.Background()
+	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](20 * time.Millisecond))
+	c.set(ctx, "org", []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}, c.currentGeneration())
+	_, found := c.get(ctx, "org")
 	require.True(t, found)
 
 	time.Sleep(40 * time.Millisecond)
 
-	_, found = c.get("org")
+	_, found = c.get(ctx, "org")
 	assert.False(t, found)
 }
 
 func TestAReadThatStartedBeforeAWriteDoesNotFillTheCache(t *testing.T) {
-	c := newSchemaCache(cache.NewCache(time.Minute))
+	ctx := context.Background()
+	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](time.Minute))
 	readGeneration := c.currentGeneration()
 	// The write commits and invalidates while the read still has the old rows.
-	c.invalidate("org")
+	c.invalidate(ctx, "org")
 
-	c.set("org", []model.ProfileSchemaAttribute{{AttributeName: "traits.old"}}, readGeneration)
+	c.set(ctx, "org", []model.ProfileSchemaAttribute{{AttributeName: "traits.old"}}, readGeneration)
 
-	_, found := c.get("org")
+	_, found := c.get(ctx, "org")
 	assert.False(t, found, "the rows read before the write must not be cached")
 }
 
 func TestCallersCannotChangeTheCachedSchema(t *testing.T) {
-	c := newSchemaCache(cache.NewCache(time.Minute))
+	ctx := context.Background()
+	c := newSchemaCache(cache.NewStandalone[[]model.ProfileSchemaAttribute](time.Minute))
 	loaded := []model.ProfileSchemaAttribute{{AttributeName: "traits.city"}}
-	c.set("org", loaded, c.currentGeneration())
+	c.set(ctx, "org", loaded, c.currentGeneration())
 	loaded[0].AttributeName = "changed by the loader"
 
-	first, found := c.get("org")
+	first, found := c.get(ctx, "org")
 	require.True(t, found)
 	first[0].Origin = model.OriginInherited
 	_ = append(first[:0], model.ProfileSchemaAttribute{AttributeName: "traits.appended"})
 
-	second, found := c.get("org")
+	second, found := c.get(ctx, "org")
 	require.True(t, found)
 	require.Len(t, second, 1)
 	assert.Equal(t, "traits.city", second[0].AttributeName)

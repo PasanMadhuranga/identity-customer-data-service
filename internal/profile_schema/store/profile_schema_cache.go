@@ -34,10 +34,11 @@ import (
 // on admin writes and identity attribute syncs. Every write in this package invalidates the entry
 // of its organization on this instance; the TTL bounds how long another instance may serve the
 // old attributes.
-var ownedSchemaCache = newSchemaCache(cache.New("profile_schema", constants.ProfileSchemaCacheTTL))
+var ownedSchemaCache = newSchemaCache(
+	cache.New[[]model.ProfileSchemaAttribute]("profile_schema", constants.ProfileSchemaCacheTTL))
 
 type schemaCache struct {
-	entries *cache.Cache
+	entries *cache.Cache[[]model.ProfileSchemaAttribute]
 
 	// mu orders the fill of an entry against its invalidation. generation increases on every
 	// invalidation, so a read that started before a write cannot put the attributes it read
@@ -46,20 +47,16 @@ type schemaCache struct {
 	generation uint64
 }
 
-func newSchemaCache(entries *cache.Cache) *schemaCache {
+func newSchemaCache(entries *cache.Cache[[]model.ProfileSchemaAttribute]) *schemaCache {
 	return &schemaCache{entries: entries}
 }
 
 // get returns a copy of the cached attributes of the organization. The caller may change the
 // returned slice and its elements; the SubAttributes and CanonicalValues slices are shared and
 // must not be changed.
-func (c *schemaCache) get(orgID string) ([]model.ProfileSchemaAttribute, bool) {
-	value, found := c.entries.Get(orgID)
+func (c *schemaCache) get(ctx context.Context, orgID string) ([]model.ProfileSchemaAttribute, bool) {
+	attrs, found := c.entries.Get(ctx, orgID)
 	if !found {
-		return nil, false
-	}
-	attrs, ok := value.([]model.ProfileSchemaAttribute)
-	if !ok {
 		return nil, false
 	}
 	return copyAttributes(attrs), true
@@ -74,29 +71,30 @@ func (c *schemaCache) currentGeneration() uint64 {
 
 // set caches a copy of the attributes, unless an invalidation happened after the read recorded
 // readGeneration.
-func (c *schemaCache) set(orgID string, attrs []model.ProfileSchemaAttribute, readGeneration uint64) {
+func (c *schemaCache) set(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
+	readGeneration uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.generation != readGeneration {
 		return
 	}
-	c.entries.Set(orgID, copyAttributes(attrs))
+	c.entries.Set(ctx, orgID, copyAttributes(attrs))
 }
 
 // invalidate drops the cached attributes of the organization.
-func (c *schemaCache) invalidate(orgID string) {
+func (c *schemaCache) invalidate(ctx context.Context, orgID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.generation++
-	c.entries.Delete(orgID)
+	c.entries.Delete(ctx, orgID)
 }
 
 // clear drops the cached attributes of every organization.
-func (c *schemaCache) clear() {
+func (c *schemaCache) clear(ctx context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.generation++
-	c.entries.Clear()
+	c.entries.Clear(ctx)
 }
 
 func copyAttributes(attrs []model.ProfileSchemaAttribute) []model.ProfileSchemaAttribute {
@@ -104,15 +102,16 @@ func copyAttributes(attrs []model.ProfileSchemaAttribute) []model.ProfileSchemaA
 }
 
 // invalidateOwnedSchema drops the cached attributes of the organization on this instance. Each
-// write calls it with defer, so that the entry is dropped after the write, also when it fails.
-func invalidateOwnedSchema(orgID string) {
-	ownedSchemaCache.invalidate(orgID)
+// write calls it with defer, so that the entry is dropped after the write, also when it fails. It
+// does not use the cancellation of the request: a request that ends must still drop the entry.
+func invalidateOwnedSchema(ctx context.Context, orgID string) {
+	ownedSchemaCache.invalidate(context.WithoutCancel(ctx), orgID)
 }
 
 // InvalidateProfileSchemaCache drops the cached schema attributes of every organization on this
 // instance. It is for tests and tools that write the profile_schema table directly.
 func InvalidateProfileSchemaCache() {
-	ownedSchemaCache.clear()
+	ownedSchemaCache.clear(context.Background())
 }
 
 // GetProfileSchemaAttributesForOrg returns all profile schema attributes that the organization
@@ -123,7 +122,7 @@ func GetProfileSchemaAttributesForOrg(ctx context.Context, orgID string) ([]mode
 	if orgID == "" {
 		return loadProfileSchemaAttributesForOrg(ctx, orgID)
 	}
-	if attrs, found := ownedSchemaCache.get(orgID); found {
+	if attrs, found := ownedSchemaCache.get(ctx, orgID); found {
 		return attrs, nil
 	}
 	readGeneration := ownedSchemaCache.currentGeneration()
@@ -131,6 +130,6 @@ func GetProfileSchemaAttributesForOrg(ctx context.Context, orgID string) ([]mode
 	if err != nil {
 		return nil, err
 	}
-	ownedSchemaCache.set(orgID, attrs, readGeneration)
+	ownedSchemaCache.set(ctx, orgID, attrs, readGeneration)
 	return attrs, nil
 }

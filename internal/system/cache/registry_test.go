@@ -19,6 +19,7 @@
 package cache
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -31,10 +32,11 @@ import (
 // The registry is shared by the whole test binary, so these caches have names that only this
 // file uses, and every test resets them with an empty configuration when it ends.
 var (
-	alphaCache      = New("test_alpha", time.Minute)
-	alphaCacheTwin  = New("test_alpha", time.Minute)
-	betaCache       = New("test_beta", 2*time.Minute)
+	alphaCache      = New[string]("test_alpha", time.Minute)
+	alphaCacheTwin  = New[string]("test_alpha", time.Minute)
+	betaCache       = New[int]("test_beta", 2*time.Minute)
 	disabledSetting = false
+	ctx             = context.Background()
 )
 
 func configureForTest(t *testing.T, cfg config.CacheConfig) []Setting {
@@ -67,8 +69,8 @@ func TestAnEmptyConfigurationKeepsTheDefaults(t *testing.T) {
 	assert.Equal(t, Setting{Name: "test_beta", Enabled: true, TTL: 2 * time.Minute},
 		settingOf(t, settings, "test_beta"))
 
-	alphaCache.Set("k", "v")
-	_, found := alphaCache.Get("k")
+	alphaCache.Set(ctx, "k", "v")
+	_, found := alphaCache.Get(ctx, "k")
 	assert.True(t, found)
 }
 
@@ -78,8 +80,8 @@ func TestTheSectionSwitchTurnsEveryCacheOff(t *testing.T) {
 	for _, s := range settings {
 		assert.False(t, s.Enabled, s.Name)
 	}
-	alphaCache.Set("k", "v")
-	_, found := alphaCache.Get("k")
+	alphaCache.Set(ctx, "k", "v")
+	_, found := alphaCache.Get(ctx, "k")
 	assert.False(t, found, "a disabled cache must not keep an entry")
 	assert.Zero(t, alphaCache.Len())
 }
@@ -92,11 +94,11 @@ func TestACacheCanBeTurnedOffAlone(t *testing.T) {
 	assert.True(t, settingOf(t, settings, "test_alpha").Enabled)
 	assert.False(t, settingOf(t, settings, "test_beta").Enabled)
 
-	betaCache.Set("k", "v")
-	_, found := betaCache.Get("k")
+	betaCache.Set(ctx, "k", 1)
+	_, found := betaCache.Get(ctx, "k")
 	assert.False(t, found)
-	alphaCache.Set("k", "v")
-	_, found = alphaCache.Get("k")
+	alphaCache.Set(ctx, "k", "v")
+	_, found = alphaCache.Get(ctx, "k")
 	assert.True(t, found)
 }
 
@@ -106,7 +108,7 @@ func TestTheTTLOfANameAppliesToEveryCacheWithThatName(t *testing.T) {
 	}})
 
 	assert.Equal(t, time.Second, settingOf(t, settings, "test_alpha").TTL)
-	for _, c := range []*Cache{alphaCache, alphaCacheTwin} {
+	for _, c := range []*Cache[string]{alphaCache, alphaCacheTwin} {
 		_, ttl := c.settings()
 		assert.Equal(t, time.Second, ttl)
 	}
@@ -124,11 +126,11 @@ func TestAZeroTTLMeansTheDefault(t *testing.T) {
 
 func TestConfigureDropsTheCachedEntries(t *testing.T) {
 	configureForTest(t, config.CacheConfig{})
-	alphaCache.Set("k", "v")
+	alphaCache.Set(ctx, "k", "v")
 
 	configureForTest(t, config.CacheConfig{})
 
-	_, found := alphaCache.Get("k")
+	_, found := alphaCache.Get(ctx, "k")
 	assert.False(t, found)
 }
 
@@ -143,7 +145,7 @@ func TestTheTypeIsInMemoryOnly(t *testing.T) {
 
 func TestAnInvalidConfigurationIsRefusedAndChangesNothing(t *testing.T) {
 	configureForTest(t, config.CacheConfig{})
-	alphaCache.Set("k", "v")
+	alphaCache.Set(ctx, "k", "v")
 
 	tests := map[string]struct {
 		cfg     config.CacheConfig
@@ -172,7 +174,7 @@ func TestAnInvalidConfigurationIsRefusedAndChangesNothing(t *testing.T) {
 
 			assert.ErrorContains(t, err, tc.message)
 			assert.Nil(t, settings)
-			_, found := alphaCache.Get("k")
+			_, found := alphaCache.Get(ctx, "k")
 			assert.True(t, found, "a refused configuration must not change any cache")
 		})
 	}
@@ -182,4 +184,31 @@ func TestTheErrorForAnUnknownNameListsTheKnownNames(t *testing.T) {
 	_, err := Configure(config.CacheConfig{Caches: map[string]config.CacheEntryConfig{"nope": {}}})
 
 	assert.ErrorContains(t, err, "test_alpha, test_beta")
+}
+
+func TestAStandaloneCacheIsNotConfigured(t *testing.T) {
+	standalone := NewStandalone[string](time.Hour)
+	configureForTest(t, config.CacheConfig{Enabled: &disabledSetting})
+
+	standalone.Set(ctx, "k", "v")
+	value, found := standalone.Get(ctx, "k")
+	assert.True(t, found)
+	assert.Equal(t, "v", value)
+	enabled, ttl := standalone.settings()
+	assert.True(t, enabled)
+	assert.Equal(t, time.Hour, ttl)
+}
+
+func TestDeleteAndClearWorkOnTheConfiguredType(t *testing.T) {
+	configureForTest(t, config.CacheConfig{Type: TypeInMemory})
+	alphaCache.Set(ctx, "a", "1")
+	alphaCache.Set(ctx, "b", "2")
+
+	alphaCache.Delete(ctx, "a")
+	_, found := alphaCache.Get(ctx, "a")
+	assert.False(t, found)
+	assert.Equal(t, 1, alphaCache.Len())
+
+	alphaCache.Clear(ctx)
+	assert.Zero(t, alphaCache.Len())
 }

@@ -23,6 +23,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
@@ -170,7 +171,16 @@ func actorOf(claims map[string]interface{}) reqctx.Actor {
 		return reqctx.Actor{Type: reqctx.ActorApplication, ID: clientID}
 	}
 	// A user with no subject claim has no ID in the record.
-	return reqctx.Actor{Type: reqctx.ActorUser, ID: subject}
+	return reqctx.Actor{Type: reqctx.ActorUser, ID: userIDOf(subject)}
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func userIDOf(subject string) string {
+	if subject == "" || uuidPattern.MatchString(subject) {
+		return subject
+	}
+	return log.Mask(subject)
 }
 
 // authorize checks the scopes of the claims against the operation.

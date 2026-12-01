@@ -33,7 +33,7 @@ import (
 const TypeInMemory = "inmemory"
 
 // DefaultSize is the default maximum number of entries of a cache.
-const DefaultSize = 10000
+const DefaultSize = 1000
 
 // CacheManagerInterface holds the cache configuration and the caches that GetCache made from it.
 type CacheManagerInterface interface {
@@ -128,6 +128,13 @@ func (cm *CacheManager) getCacheConfig() config.CacheConfig {
 // GetCache returns the cache of the name for values of type T. defaultTTL applies when the
 // configuration sets no TTL.
 func GetCache[T any](cm CacheManagerInterface, cacheName string, defaultTTL time.Duration) CacheInterface[T] {
+	return GetCacheWithSize[T](cm, cacheName, defaultTTL, DefaultSize)
+}
+
+// GetCacheWithSize is GetCache with a default size for the cache. defaultSize applies when the
+// configuration sets no size.
+func GetCacheWithSize[T any](cm CacheManagerInterface, cacheName string, defaultTTL time.Duration,
+	defaultSize int) CacheInterface[T] {
 	var zero T
 	cacheKey := cacheName + ":" + reflect.TypeOf(&zero).Elem().String()
 
@@ -151,7 +158,7 @@ func GetCache[T any](cm CacheManagerInterface, cacheName string, defaultTTL time
 		Name:    cacheName,
 		Enabled: cm.IsEnabled() && enabledOrDefault(entry.Enabled),
 		TTL:     defaultTTL,
-		Size:    DefaultSize,
+		Size:    defaultSize,
 	}
 	if entry.TTLSeconds > 0 {
 		setting.TTL = time.Duration(entry.TTLSeconds) * time.Second
@@ -160,6 +167,8 @@ func GetCache[T any](cm CacheManagerInterface, cacheName string, defaultTTL time
 		setting.Size = entry.Size
 	} else if cfg.Size > 0 {
 		setting.Size = cfg.Size
+	} else if defaultSize <= 0 {
+		setting.Size = DefaultSize
 	}
 
 	cache := &Cache[T]{

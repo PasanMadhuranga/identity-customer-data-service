@@ -109,6 +109,26 @@ func TestTheConfigurationSetsTheTTLAndTheSize(t *testing.T) {
 		settingOf(t, cm, "beta"), "a zero TTL is the default, and the size comes from the section")
 }
 
+func TestTheDefaultSizeOfACacheAppliesWhenTheConfigurationSetsNone(t *testing.T) {
+	cm := newManager(t, config.CacheConfig{})
+	GetCacheWithSize[string](cm, "alpha", time.Minute, 5000)
+	GetCacheWithSize[string](cm, "beta", time.Minute, 0)
+
+	assert.Equal(t, 5000, settingOf(t, cm, "alpha").Size)
+	assert.Equal(t, DefaultSize, settingOf(t, cm, "beta").Size, "a size that is not positive is the default")
+}
+
+func TestTheConfigurationSizeTakesPriorityOverTheDefaultSizeOfACache(t *testing.T) {
+	cm := newManager(t, config.CacheConfig{Size: 50, Caches: map[string]config.CacheEntryConfig{
+		"alpha": {Size: 7},
+	}})
+	GetCacheWithSize[string](cm, "alpha", time.Minute, 5000)
+	GetCacheWithSize[string](cm, "beta", time.Minute, 5000)
+
+	assert.Equal(t, 7, settingOf(t, cm, "alpha").Size, "the size of the cache entry applies first")
+	assert.Equal(t, 50, settingOf(t, cm, "beta").Size, "the size of the section applies next")
+}
+
 func TestTheSizeLimitsACache(t *testing.T) {
 	cm := newManager(t, config.CacheConfig{Caches: map[string]config.CacheEntryConfig{"alpha": {Size: 2}}})
 	c := GetCache[int](cm, "alpha", time.Minute)

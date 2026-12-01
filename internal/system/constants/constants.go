@@ -644,6 +644,10 @@ const (
 	// RarityLookupCacheTTL bounds how long a value's frequency is reused. Frequencies
 	// move slowly, and the count is only used to pick a band.
 	RarityLookupCacheTTL = 10 * time.Minute
+
+	// RarityLookupCacheSize is the default size of the rarity cache, which has an entry for each
+	// attribute value.
+	RarityLookupCacheSize = 10000
 )
 
 // Name matching

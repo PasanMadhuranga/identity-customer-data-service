@@ -466,7 +466,8 @@ const valueRarityCacheName = "value_rarity"
 
 // InitializeCache gets the rarity cache from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
-	rarityCache = cache.GetCache[int](cm, valueRarityCacheName, constants.RarityLookupCacheTTL)
+	rarityCache = cache.GetCacheWithSize[int](cm, valueRarityCacheName, constants.RarityLookupCacheTTL,
+		constants.RarityLookupCacheSize)
 }
 
 // CountProfilesByBlockingKey reports how many profiles in the org already carry the given

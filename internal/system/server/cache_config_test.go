@@ -54,6 +54,16 @@ func TestTheServerMakesEveryCache(t *testing.T) {
 		"unknown_cors_handles", "unknown_org_handles", "value_rarity"}, names)
 }
 
+func TestTheDefaultSizeOfEachCache(t *testing.T) {
+	for _, s := range settingsOf(t, config.CacheConfig{}) {
+		expected := cache.DefaultSize
+		if s.Name == "value_rarity" {
+			expected = 10000
+		}
+		assert.Equal(t, expected, s.Size, s.Name)
+	}
+}
+
 func TestTheShippedCacheConfigurationMatchesTheDefaults(t *testing.T) {
 	defaults := settingsOf(t, config.CacheConfig{})
 

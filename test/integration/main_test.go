@@ -27,11 +27,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
+	"github.com/wso2/identity-customer-data-service/internal/system/server"
 	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 	"github.com/wso2/identity-customer-data-service/test/integration/utils"
 	"github.com/wso2/identity-customer-data-service/test/setup"
@@ -85,6 +87,14 @@ func TestMain(m *testing.M) {
 	}
 	config.OverrideCDSRuntime(conf)
 	_ = log.Init("DEBUG")
+
+	// The caches are used as they are in the server.
+	cacheManager, err := cache.Initialize(conf.Cache)
+	if err != nil {
+		fmt.Println("Failed to make the cache manager:", err)
+		os.Exit(1)
+	}
+	server.InitializeCaches(cacheManager)
 
 	var db *sql.DB
 	var teardown func()

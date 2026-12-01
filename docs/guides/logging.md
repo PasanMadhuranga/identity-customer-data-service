@@ -143,8 +143,8 @@ Each audit record is one JSON line.
   "event": "profile.update",
   "action": "update",
   "correlation_id": "8fa8f0b5-263d-4876-9480-8b4666cd20c0",
-  "org": { "handle": "carbon.super" },
-  "actor": { "type": "user", "id": "a91904ff-155a-4f34-ab93-99b6cf0c818a", "client_id": "CONSOLE" },
+  "org": { "id": "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d" },
+  "actor": { "type": "user", "id": "a91904ff-155a-4f34-ab93-99b6cf0c818a" },
   "target": { "type": "profile", "id": "3f6c2a1e-5d0b-4f0e-8a51-0c8f1f1d2b77" },
   "outcome": { "result": "succeeded", "status": 200 }
 }
@@ -156,10 +156,9 @@ Each audit record is one JSON line.
 | `id` | Unique ID of the record. |
 | `event` | `<target.type>.<action>` |
 | `action` | `create`, `update`, `delete`, `sync`, `link`, `merge`, `resolve` |
-| `org` | Organization of the request: `handle`, and `id` for a sub organization path or a worker operation. |
-| `actor.type` | `user`, `application`, `service` (the deployment credentials), `system` (CDD itself), `anonymous` |
-| `actor.id` | Token subject (`user`), client ID (`application`), `admin_credentials` (`service`), or `cds` (`system`). Absent for `anonymous`, and for a `user` whose token has no subject. Never a user name. |
-| `actor.client_id` | Only for a `user` actor: the OAuth client (application) that the user acted through. |
+| `org` | Organization of the request, by its `id`. When CDD has no ID for the handle of the path, for example for a request to an unknown organization, the record has the `handle` instead. |
+| `actor.type` | `user`, `application`, `admin_credentials` (the admin credentials of the deployment, for example the Identity Server extension), `system` (CDD itself), `anonymous` |
+| `actor.id` | Token subject (`user`), client ID (`application`), or `cds` (`system`). Absent for `admin_credentials` and `anonymous`, and for a `user` whose token has no subject. |
 | `target` | Resource type, and the resource ID when the operation has one target. |
 | `outcome.result` | `succeeded`, `denied` (authentication or authorization refused it), `failed` |
 | `outcome.reason` | Stable code: `unauthenticated`, `forbidden`, the CDD error code of the response, `client_error`, or `server_error`. Absent on success. |
@@ -191,7 +190,7 @@ Profiles:
 | `profile.create` | `POST /profiles` | |
 | `profile.update` | `PATCH /profiles/{profileId}` | |
 | `profile.delete` | `DELETE /profiles/{profileId}` | |
-| `profile.sync` | `POST /profiles/sync` | `sync_event`, `synced_org` |
+| `profile.sync` | `POST /profiles/sync` | `sync_event` |
 | `profile.link` | `POST /profiles/link` | `user_id` |
 | `profile.merge` | Profile unification (worker or approved review task) | `merged_profile_ids`, `reason` |
 | `profile_consent.update` | `PUT /profiles/{profileId}/consents` | |
@@ -201,7 +200,7 @@ Profile schema:
 | Event | Operation | Details |
 |---|---|---|
 | `profile_schema.delete` | `DELETE /profile-schema` | |
-| `profile_schema.sync` | `POST /profile-schema/sync` | `sync_event`, `synced_org` |
+| `profile_schema.sync` | `POST /profile-schema/sync` | `sync_event` |
 | `profile_schema_attribute.create` | `POST /profile-schema/{scope}` | `scope` |
 | `profile_schema_attribute.update` | `PUT /profile-schema/{scope}/{attrID}` | `scope` |
 | `profile_schema_attribute.delete` | `DELETE /profile-schema/{scope}/{attrID}`, `DELETE /profile-schema/{scope}` | `scope` |

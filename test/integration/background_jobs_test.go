@@ -92,5 +92,8 @@ func Test_BackgroundJobLifecycle(t *testing.T) {
 	require.NoError(t, jobs.Finish(ctx, *last))
 	list, err = jobs.OfTree(ctx, org, "integration_test")
 	require.NoError(t, err)
-	require.Empty(t, list)
+	require.Len(t, list, 1)
+	require.Equal(t, jobs.StatusDone, list[0].Status, "a done job is kept until every node has seen it end")
+	require.True(t, list[0].Holds(time.Now().UTC()))
+	require.False(t, list[0].Holds(time.Now().UTC().Add(jobs.DoneRetention)))
 }

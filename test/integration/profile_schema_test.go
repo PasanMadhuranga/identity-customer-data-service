@@ -30,6 +30,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 	"github.com/wso2/identity-customer-data-service/test/integration/utils"
 	"github.com/wso2/identity-customer-data-service/test/setup"
@@ -49,6 +50,11 @@ func createAttr(org, name string) model.ProfileSchemaAttribute {
 }
 
 func Test_ProfileSchemaService(t *testing.T) {
+	// The schema is deleted and the same names added again between the cases, once the purges have run. A done
+	// purge holds its names until every node has seen it end, which does not apply to this one process.
+	retention := jobs.DoneRetention
+	jobs.DoneRetention = 0
+	t.Cleanup(func() { jobs.DoneRetention = retention })
 	SuperTenantOrg := setup.TestOrg(t, fmt.Sprintf("carbon.super-%d", time.Now().UnixNano()))
 	svc := schemaService.GetProfileSchemaService()
 

@@ -47,7 +47,14 @@ const (
 	StatusPending = "pending"
 	// StatusFailed is a job whose last attempt failed. It is kept, with its error, until it is removed.
 	StatusFailed = "failed"
+	// StatusDone is a job that did all its work. It is kept for DoneRetention, so that every node sees it end.
+	StatusDone = "done"
 )
+
+// DoneRetention is how long a done job is kept. Each node reads the jobs once per Check, so after twice that,
+// every node has seen the job end and dropped what it kept in memory for it. A job type can rely on the done row
+// until then; the attribute purge, for one, holds the attribute name until no node hides its values any more.
+var DoneRetention = 2 * Check
 
 // The retries of a failed run.
 const (
@@ -128,6 +135,13 @@ func enqueue(ctx context.Context, jobType, jobKey, orgID, primaryOrgID, payload 
 		if existing != nil {
 			if err := exec(txCtx, scripts.MergeBackgroundJob, payload, now, existing.JobID); err != nil {
 				return err
+			}
+			if existing.Status == StatusDone {
+				// The work of a done job starts again from the beginning.
+				if err := exec(txCtx, scripts.RestartBackgroundJob, now, existing.JobID); err != nil {
+					return err
+				}
+				existing.Progress, existing.RunGeneration = "", 0
 			}
 			job = *existing
 			job.Payload, job.Generation, job.Status, job.Attempts, job.LastError = payload,
@@ -218,7 +232,7 @@ func SaveProgress(ctx context.Context, job Job, progress string, now time.Time, 
 	return saved, err
 }
 
-// Finish ends a run that did all its work. The job is removed, unless a request merged into it during the run:
+// Finish ends a run that did all its work. The job is marked done, unless a request merged into it during the run:
 // then it runs again from the beginning. It does nothing when another node holds the job.
 func Finish(ctx context.Context, job Job) error {
 	return runInTransaction(ctx, func(txCtx context.Context) error {
@@ -229,8 +243,19 @@ func Finish(ctx context.Context, job Job) error {
 		if stored.Generation > stored.RunGeneration {
 			return exec(txCtx, scripts.RestartBackgroundJob, time.Now().UTC(), job.JobID)
 		}
-		return Delete(txCtx, job.JobID)
+		return exec(txCtx, scripts.MarkBackgroundJobDone, time.Now().UTC(), job.JobID)
 	})
+}
+
+// Holds reports whether a job still holds what it covers at now: it is pending or failed, or it is done but some
+// node may not have seen that yet.
+func (j Job) Holds(now time.Time) bool {
+	return j.Status != StatusDone || now.Sub(j.UpdatedAt) < DoneRetention
+}
+
+// removeDone removes the jobs that were done before DoneRetention.
+func removeDone(ctx context.Context, now time.Time) error {
+	return exec(ctx, scripts.DeleteDoneBackgroundJobs, now.Add(-DoneRetention))
 }
 
 // Release gives up the lease of a job that this node stopped running, as on a graceful stop, so that any node can

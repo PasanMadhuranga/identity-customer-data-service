@@ -62,7 +62,7 @@ func traitsOf(t *testing.T, db *sql.DB, profileID string) map[string]interface{}
 func pendingTasks(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var count int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM background_jobs`).Scan(&count))
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM background_jobs WHERE status <> 'done'`).Scan(&count))
 	return count
 }
 
@@ -381,4 +381,39 @@ func TestThePurgeRemovesTheBlockingKeysOfTheDeletedAttribute(t *testing.T) {
 		tenantOrg.ID + "|traits.city|kandy": true,
 		"org-sub|traits.tier|bronze":        true,
 	}, keys)
+}
+
+// TestASubOrganizationWithItsOwnAttributeKeepsShowingItsValues covers a purge of the primary organization's trait
+// while a sub organization defines its own trait of that name. The purge keeps the sub organization's values, so
+// its reads and filters must keep showing them; the primary organization's are hidden.
+func TestASubOrganizationWithItsOwnAttributeKeepsShowingItsValues(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`INSERT INTO organizations (org_id, org_handle, primary_org_id, status)
+		VALUES ('org-sub', 'sub', ?, 'ACTIVE'), ('org-other', 'other', ?, 'ACTIVE')`, tenantOrg.ID, tenantOrg.ID)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO profile_schema (attribute_id, org_id, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, scope) VALUES ('attr-sub-tier', 'org-sub',
+		'traits.tier', 'tier', 'string', 'overwrite', '', 'readWrite', 'traits')`)
+	require.NoError(t, err)
+	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+	t.Cleanup(func() { purge.SetPending(nil, nil) })
+
+	job, err := jobs.OfTree(ctx, tenantOrg.ID, purge.JobType)
+	require.NoError(t, err)
+	require.Len(t, job, 1)
+	attributePurgeHandler{}.Refresh(ctx, job)
+
+	traits := map[string]interface{}{"tier": "gold", "city": "Kandy"}
+	for orgID, want := range map[string]map[string]interface{}{
+		tenantOrg.ID: {"city": "Kandy"},
+		"org-other":  {"city": "Kandy"},
+		"org-sub":    {"tier": "gold", "city": "Kandy"},
+	} {
+		_, got, _ := purge.HidePending(orgID, nil, traits, nil)
+		assert.Equal(t, want, got, orgID)
+	}
+	assert.True(t, purge.FilterOnPending(tenantOrg.ID, "traits.tier"))
+	assert.False(t, purge.FilterOnPending("org-sub", "traits.tier"), "%s", task.JobID)
 }

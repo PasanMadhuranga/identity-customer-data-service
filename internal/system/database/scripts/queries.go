@@ -955,7 +955,17 @@ var RestartBackgroundJob = newQuery("CDS-JOB-10",
 	`UPDATE background_jobs SET progress = NULL, run_generation = NULL, lease_owner = NULL, lease_until = NULL,
 	updated_at = $1 WHERE job_id = $2`)
 
-// DeleteBackgroundJob removes a job that is done or cancelled.
+// MarkBackgroundJobDone records that a job did all its work. The row is kept for a while, so that every node sees
+// the job end at its next check before the row goes.
+var MarkBackgroundJobDone = newQuery("CDS-JOB-13",
+	`UPDATE background_jobs SET status = 'done', progress = NULL, lease_owner = NULL, lease_until = NULL,
+	updated_at = $1 WHERE job_id = $2`)
+
+// DeleteDoneBackgroundJobs removes the jobs that were done before $1.
+var DeleteDoneBackgroundJobs = newQuery("CDS-JOB-14",
+	`DELETE FROM background_jobs WHERE status = 'done' AND updated_at < $1`)
+
+// DeleteBackgroundJob removes a job that is cancelled.
 var DeleteBackgroundJob = newQuery("CDS-JOB-11",
 	`DELETE FROM background_jobs WHERE job_id = $1`)
 

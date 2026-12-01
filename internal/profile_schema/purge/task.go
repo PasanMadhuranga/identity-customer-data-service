@@ -29,7 +29,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
+	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
@@ -47,6 +49,8 @@ type Task struct {
 	ApplicationIdentifier string
 	// AttributeNames are full attribute names, such as "traits.tier".
 	AttributeNames []string
+	// done is set on a purge that finished, while its name is still held.
+	done bool
 }
 
 // payload is what the job of a purge stores.
@@ -114,25 +118,31 @@ func Record(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifi
 	return task, nil
 }
 
-// TasksOfPrimaryOrg returns the purges of every organization under a primary organization, pending or failed.
+// TasksOfPrimaryOrg returns the purges of every organization under a primary organization that still hold their
+// attributes: pending or failed, or done so recently that a node may still hide their values.
 func TasksOfPrimaryOrg(ctx context.Context, primaryOrgID string) ([]Task, error) {
 	list, err := jobs.OfTree(ctx, primaryOrgID, JobType)
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
 	tasks := make([]Task, 0, len(list))
 	for _, job := range list {
+		if !job.Holds(now) {
+			continue
+		}
 		task, err := TaskOf(job)
 		if err != nil {
 			return nil, err
 		}
+		task.done = job.Status == jobs.StatusDone
 		tasks = append(tasks, task)
 	}
 	return tasks, nil
 }
 
-// IsPending reports whether a purge of the attribute is pending under the primary organization. An attribute of
-// that name cannot be created until it is done.
+// IsPending reports whether a purge of the attribute holds its name under the primary organization. An attribute
+// of that name cannot be created until no node hides the old values any more.
 func IsPending(ctx context.Context, primaryOrgID, scope, applicationIdentifier, name string) (bool, error) {
 	tasks, err := TasksOfPrimaryOrg(ctx, primaryOrgID)
 	if err != nil {
@@ -150,6 +160,9 @@ func IsPending(ctx context.Context, primaryOrgID, scope, applicationIdentifier, 
 // Cancel removes attributes from the pending purges of a scope, so that their values are kept. It is for the
 // identity attributes the identity server reports again: it owns their values and sends them anew. A purge that
 // is running stops at its next profile.
+//
+// Each purge is locked and read again before it is changed, so that two cancels at once apply one after the
+// other, each to what the other left.
 func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) error {
 	if len(names) == 0 {
 		return nil
@@ -158,24 +171,33 @@ func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) err
 	if err != nil {
 		return err
 	}
-	for _, task := range tasks {
-		if task.Scope != scope {
+	cancelled := func(name string) bool { return slices.Contains(names, name) }
+	for _, listed := range tasks {
+		if listed.done || listed.Scope != scope || !slices.ContainsFunc(listed.AttributeNames, cancelled) {
 			continue
 		}
-		kept := slices.DeleteFunc(slices.Clone(task.AttributeNames), func(name string) bool {
-			return slices.Contains(names, name)
+		err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+			job, err := jobs.Lock(txCtx, listed.JobID)
+			if err != nil || job == nil || job.Status == jobs.StatusDone {
+				return err
+			}
+			task, err := TaskOf(*job)
+			if err != nil {
+				return err
+			}
+			kept := slices.DeleteFunc(slices.Clone(task.AttributeNames), cancelled)
+			switch {
+			case len(kept) == len(task.AttributeNames):
+				return nil
+			case len(kept) == 0:
+				return jobs.Delete(txCtx, task.JobID)
+			default:
+				task.AttributeNames = kept
+				return jobs.UpdatePayload(txCtx, task.JobID, encodePayload(task))
+			}
 		})
-		switch {
-		case len(kept) == len(task.AttributeNames):
-			continue
-		case len(kept) == 0:
-			err = jobs.Delete(ctx, task.JobID)
-		default:
-			task.AttributeNames = kept
-			err = jobs.UpdatePayload(ctx, task.JobID, encodePayload(task))
-		}
 		if err != nil {
-			return fmt.Errorf("cancel the purge of %v in job %s: %w", names, task.JobID, err)
+			return fmt.Errorf("cancel the purge of %v in job %s: %w", names, listed.JobID, err)
 		}
 	}
 	return nil

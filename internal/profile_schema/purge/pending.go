@@ -42,13 +42,25 @@ var pending struct {
 	byOrg map[string][]pendingAttribute
 }
 
-// SetPending replaces the pending purges. orgsOf returns every organization a task covers.
+// SetPending replaces the pending purges, hiding every attribute of a task in each organization orgsOf returns.
 func SetPending(tasks []Task, orgsOf func(Task) []string) {
-	byOrg := map[string][]pendingAttribute{}
+	byOrg := map[string][]Task{}
 	for _, task := range tasks {
-		attributes := pendingAttributesOf(task)
 		for _, orgID := range orgsOf(task) {
-			byOrg[orgID] = append(byOrg[orgID], attributes...)
+			byOrg[orgID] = append(byOrg[orgID], task)
+		}
+	}
+	SetPendingByOrg(byOrg)
+}
+
+// SetPendingByOrg replaces the pending purges, by organization. The purges of an organization hold only the
+// attributes it hides: an organization that defines its own attribute of the same name keeps its values, so it
+// must not hide them.
+func SetPendingByOrg(tasksByOrg map[string][]Task) {
+	byOrg := make(map[string][]pendingAttribute, len(tasksByOrg))
+	for orgID, tasks := range tasksByOrg {
+		for _, task := range tasks {
+			byOrg[orgID] = append(byOrg[orgID], pendingAttributesOf(task)...)
 		}
 	}
 	pending.mu.Lock()

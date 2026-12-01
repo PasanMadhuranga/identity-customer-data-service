@@ -92,7 +92,7 @@ func TestTheRunnerFinishesFailsOrLeavesAJobByHowItsRunEnds(t *testing.T) {
 			assert.Len(t, handler.refreshed, 1, "the type is given its jobs")
 			after := stored(t, job.JobID)
 			if tc.wantGone {
-				assert.Nil(t, after)
+				assert.True(t, isDone(t, job.JobID))
 				return
 			}
 			require.NotNil(t, after)
@@ -119,7 +119,7 @@ func TestTheStartedRunnerRunsAJobItIsWokenFor(t *testing.T) {
 	require.NoError(t, err)
 	Wake()
 
-	require.Eventually(t, func() bool { return stored(t, job.JobID) == nil }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return isDone(t, job.JobID) }, 5*time.Second, 10*time.Millisecond)
 }
 
 // blockingHandler saves progress, then waits for the server to stop.
@@ -169,4 +169,31 @@ func TestAGracefulStopLeavesTheJobPendingAndReleased(t *testing.T) {
 	resumed, err := Claim(ctx, job.JobID, "node-2", time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
 	assert.NotNil(t, resumed, "another node takes it at once")
+}
+
+// TestADoneJobIsKeptUntilEveryNodeHasSeenItEnd covers the done row: a type is not given a done job, so each node
+// drops what it kept for it at its next check, and the row goes after DoneRetention.
+func TestADoneJobIsKeptUntilEveryNodeHasSeenItEnd(t *testing.T) {
+	db := newJobsDB(t)
+	ctx := context.Background()
+	handler := &stepHandler{}
+	registerForTest(t, handler)
+	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	require.NoError(t, err)
+
+	RunOnce(ctx)
+	require.True(t, isDone(t, job.JobID))
+	done := stored(t, job.JobID)
+	assert.True(t, done.Holds(time.Now().UTC()), "a node may not have seen it end yet")
+	assert.False(t, done.Holds(time.Now().UTC().Add(DoneRetention)))
+
+	RunOnce(ctx)
+	assert.Empty(t, handler.refreshed, "a type is not given a done job")
+	require.NotNil(t, stored(t, job.JobID), "the row is kept for DoneRetention")
+
+	_, err = db.Exec(`UPDATE background_jobs SET updated_at = ? WHERE job_id = ?`,
+		time.Now().UTC().Add(-DoneRetention-time.Second), job.JobID)
+	require.NoError(t, err)
+	RunOnce(ctx)
+	assert.Nil(t, stored(t, job.JobID))
 }

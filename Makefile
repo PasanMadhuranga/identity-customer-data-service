@@ -28,10 +28,13 @@ DISTRIBUTION_SRC=distribution
 # per-platform build host is needed.
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-# Product name as registered with the update service. It names the packed
-# binary (<PACK>/bin/$(PRODUCT_NAME)), the pack directory, its zip and the
-# product identity in <PACK>/updates/product.txt.
-PRODUCT_NAME ?= cdd
+# Product name as registered with the update service. It names the pack
+# directory, its zip, the release metadata and the product identity in
+# <PACK>/updates/product.txt.
+PRODUCT_NAME ?= choreo-cdd
+
+# The runtime inside the pack, <PACK>/bin/$(RUNTIME_NAME).
+RUNTIME_NAME=cdd
 
 # Variable constants.
 VERSION=$(shell cat $(VERSION_FILE))
@@ -160,7 +163,7 @@ dist: clean-dist
 # name.
 #
 # Pack layout, under $(PRODUCT_NAME)-<version>/:
-#   bin/$(PRODUCT_NAME)              the runtime ($(PRODUCT_NAME).exe on Windows)
+#   bin/$(RUNTIME_NAME)                     the runtime ($(RUNTIME_NAME).exe on Windows)
 #   bin/start.sh                     runs it in the foreground (start.bat on Windows)
 #   repository/conf/                 deployment.yaml, and secrets.env with every value empty,
 #                                    readable by its owner only
@@ -181,8 +184,8 @@ _dist_one:
 	root=$(PRODUCT_NAME)-$(PACK_VERSION); \
 	work=.stage-$$pack; \
 	stage=$(DIST_DIR)/$$work/$$root; \
-	exe=$(PRODUCT_NAME); launcher=start.sh; \
-	if [ "$$os" = windows ]; then exe=$(PRODUCT_NAME).exe; launcher=start.bat; fi; \
+	exe=$(RUNTIME_NAME); launcher=start.sh; \
+	if [ "$$os" = windows ]; then exe=$(RUNTIME_NAME).exe; launcher=start.bat; fi; \
 	echo "Building $$pack..."; \
 	rm -rf $(DIST_DIR)/$$work; \
 	mkdir -p $$stage/bin $$stage/updates \

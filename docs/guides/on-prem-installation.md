@@ -15,8 +15,8 @@ Download the zip for your platform from the release page. Extracting it *is*
 the installation; there is nothing to run to complete it.
 
 ```bash
-unzip cdd-linux-amd64-1.2.0.zip -d /opt
-cd /opt/cdd-1.2.0
+unzip choreo-cdd-linux-amd64-1.2.0.zip -d /opt
+cd /opt/choreo-cdd-1.2.0
 
 # Review the licence and required notices.
 less LICENSE.txt
@@ -33,7 +33,7 @@ browser and extracted in Finder, macOS blocks it as coming from an unidentified
 developer. Clear the quarantine flag once, after extracting:
 
 ```bash
-xattr -dr com.apple.quarantine cdd-1.2.0
+xattr -dr com.apple.quarantine choreo-cdd-1.2.0
 ```
 
 A pack is extracted onto a machine where nothing else has been installed, so
@@ -128,7 +128,7 @@ the server's startup.
 Running it as a service is left to whatever already runs services, each of
 which wants exactly this — one process in the foreground, its logs on standard
 output, and a signal to end it. The example points at `/opt/cdd`, a link to
-the installed release (`ln -sfn /opt/cdd-1.2.0 /opt/cdd`), so the unit stays
+the installed release (`ln -sfn /opt/choreo-cdd-1.2.0 /opt/cdd`), so the unit stays
 the same across releases. The configuration, `secrets.env` and the inbuilt
 database live inside the release folder, so carry them over to a new release
 before moving the link. With systemd:

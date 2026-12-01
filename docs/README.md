@@ -15,8 +15,8 @@ Identity Server.
    empty; set at least these two before the first start:
 
    ```bash
-   unzip cdd-linux-amd64-<version>.zip
-   cd cdd-<version>
+   unzip choreo-cdd-linux-amd64-<version>.zip
+   cd choreo-cdd-<version>
    openssl rand -base64 32   # the value for SERVICE_CREDENTIALS_ENCRYPTION_KEY
    vi repository/conf/secrets.env
    bin/start.sh        # bin\start.bat on Windows

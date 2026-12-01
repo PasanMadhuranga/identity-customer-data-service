@@ -26,7 +26,7 @@ import (
 // The executable sits in bin/, so the pack is the directory above it, wherever
 // the pack was extracted.
 func TestPackRoot(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "cdd-1.0.0")
+	root := filepath.Join(t.TempDir(), "choreo-cdd-1.0.0")
 	for _, exe := range []string{"cdd", "cdd.exe"} {
 		if got := packRoot(filepath.Join(root, "bin", exe)); got != root {
 			t.Errorf("packRoot(bin/%s) = %s, want %s", exe, got, root)

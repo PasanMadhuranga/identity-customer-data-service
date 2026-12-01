@@ -329,11 +329,11 @@ This produces one pack per supported platform in `target/dist/`, with their
 checksums and the release metadata:
 
 ```
-cdd-linux-amd64-<version>.zip
-cdd-linux-arm64-<version>.zip
-cdd-darwin-amd64-<version>.zip
-cdd-darwin-arm64-<version>.zip
-cdd-windows-amd64-<version>.zip
+choreo-cdd-linux-amd64-<version>.zip
+choreo-cdd-linux-arm64-<version>.zip
+choreo-cdd-darwin-amd64-<version>.zip
+choreo-cdd-darwin-arm64-<version>.zip
+choreo-cdd-windows-amd64-<version>.zip
 ```
 
 `make build` compiles the binary for the host platform alone, which is faster
@@ -344,8 +344,8 @@ when all you want is a compile check.
 ### ▶️ Step 2: Install and run
 
 ```bash
-unzip target/dist/cdd-linux-amd64-<version>.zip -d /opt
-cd /opt/cdd-<version>
+unzip target/dist/choreo-cdd-linux-amd64-<version>.zip -d /opt
+cd /opt/choreo-cdd-<version>
 
 bin/start.sh     # runs in the foreground; Ctrl+C stops it
 ```

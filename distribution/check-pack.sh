@@ -56,8 +56,8 @@ for zip in "$DIST_DIR"/*.zip; do
   [ -e "$zip" ] || continue
   pack="$(basename "$zip" .zip)"
   # The zip names the platform, the directory inside it does not:
-  # cdd-<os>-<arch>-<version>.zip holds cdd-<version>/.
-  root="$(printf '%s\n' "$pack" | sed -E 's/^([^-]+)-[a-z0-9]+-[a-z0-9]+-/\1-/')"
+  # choreo-cdd-<os>-<arch>-<version>.zip holds choreo-cdd-<version>/.
+  root="$(printf '%s\n' "$pack" | sed -E 's/-(linux|darwin|windows)-[a-z0-9]+-/-/')"
   packs=$((packs + 1))
   listing="$(unzip -Z1 "$zip")"
 

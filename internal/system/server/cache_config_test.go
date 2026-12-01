@@ -33,6 +33,7 @@ var internalCaches = map[string]bool{
 	"unknown_org_handles":  true,
 	"unknown_cors_handles": true,
 	"value_rarity":         true,
+	"scim_claim_mappings":  true,
 }
 
 // settingsOf returns the setting of each cache for the configuration.

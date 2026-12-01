@@ -128,8 +128,10 @@ the server's startup.
 Running it as a service is left to whatever already runs services, each of
 which wants exactly this — one process in the foreground, its logs on standard
 output, and a signal to end it. The example points at `/opt/cdd`, a link to
-the installed release (`ln -sfn /opt/cdd-1.2.0 /opt/cdd`), so an upgrade only
-moves the link. With systemd:
+the installed release (`ln -sfn /opt/cdd-1.2.0 /opt/cdd`), so the unit stays
+the same across releases. The configuration, `secrets.env` and the inbuilt
+database live inside the release folder, so carry them over to a new release
+before moving the link. With systemd:
 
 ```ini
 [Unit]

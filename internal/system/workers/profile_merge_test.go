@@ -325,6 +325,12 @@ func TestMergeKeepsTheIdentityAttributesOfTheLinkedProfile(t *testing.T) {
 			VALUES ('attr-email', 'org-id-tenant', 'identity_attributes.email', 'email', 'string', 'overwrite',
 			'', 'readWrite', 'identity_attributes')`)
 		require.NoError(t, err)
+		schemaAttribute(t, db, "identity_attributes.phone", "string", "")
+		schemaAttribute(t, db, "identity_attributes.name", "string", "")
+		schemaAttribute(t, db, "identity_attributes.address", "complex", "",
+			"identity_attributes.address.country", "identity_attributes.address.city")
+		schemaAttribute(t, db, "identity_attributes.address.country", "string", "")
+		schemaAttribute(t, db, "identity_attributes.address.city", "string", "")
 		linked := workerProfile(t, db, "linked", "user-1",
 			`{"email":"idp@b.c","address":{"country":"LK"},"name":""}`, 2*time.Hour)
 		anonymous := workerProfile(t, db, "anonymous", "",
@@ -354,6 +360,8 @@ func TestMergeKeepsTheIdentityAttributesOfTheLinkedProfile(t *testing.T) {
 // which have no identity provider data, so their identity attributes merge as before.
 func TestMergeOfTwoAnonymousProfilesMergesTheirIdentityAttributes(t *testing.T) {
 	db := candidateWorkerDB(t)
+	schemaAttribute(t, db, "identity_attributes.email", "string", "")
+	schemaAttribute(t, db, "identity_attributes.phone", "string", "")
 	first := workerProfile(t, db, "first", "", `{"email":"a@b.c"}`, time.Hour)
 	second := workerProfile(t, db, "second", "", `{"phone":"111"}`, 0)
 
@@ -363,4 +371,29 @@ func TestMergeOfTwoAnonymousProfilesMergesTheirIdentityAttributes(t *testing.T) 
 	require.NotNil(t, survivor)
 	require.Equal(t, "a@b.c", survivor.IdentityAttributes["email"])
 	require.Equal(t, "111", survivor.IdentityAttributes["phone"])
+}
+
+// TestMergeLeavesOutTheValuesOfDeletedAttributes covers a trait deleted from the schema. Its values stay on
+// the profiles, and the merged profile must not carry them on.
+func TestMergeLeavesOutTheValuesOfDeletedAttributes(t *testing.T) {
+	db := candidateWorkerDB(t)
+	schemaAttribute(t, db, "identity_attributes.email", "string", "")
+	schemaAttribute(t, db, "traits.city", "string", "")
+	linked := workerProfile(t, db, "linked", "user-1", `{"email":"a@b.c"}`, 2*time.Hour)
+	anonymous := workerProfile(t, db, "anonymous", "", `{"email":"x@b.c","phone":"111"}`, time.Hour)
+	_, err := db.Exec(`UPDATE profiles SET traits = '{"city":"Kandy","tier":"gold"}' WHERE profile_id = 'anonymous'`)
+	require.NoError(t, err)
+	anonymous.Traits = map[string]interface{}{"city": "Kandy", "tier": "gold"}
+
+	survivor, err := MergeMatchedProfiles(context.Background(), tenantOrg.ID, linked, anonymous, "test")
+
+	require.NoError(t, err)
+	require.NotNil(t, survivor)
+	require.Equal(t, "linked", survivor.ProfileID)
+	require.Equal(t, map[string]interface{}{"city": "Kandy"}, survivor.Traits)
+	require.Equal(t, map[string]interface{}{"email": "a@b.c"}, survivor.IdentityAttributes)
+	stored, err := profileStore.GetProfile(context.Background(), "linked", tenantOrg.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"city": "Kandy"}, stored.Traits)
+	require.Equal(t, map[string]interface{}{"email": "a@b.c"}, stored.IdentityAttributes)
 }

@@ -282,4 +282,14 @@ var mssqlStatements = map[string]string{
 		WHEN NOT MATCHED THEN INSERT (org_id, client_id, client_secret, key_id) VALUES ($1, $2, $3, $4);`,
 
 	"CDS-SVC-03": `SELECT TOP (1) org_id FROM org_service_credentials`,
+
+	"CDS-APG-04": `SELECT ` + attributePurgeTaskColumns + ` FROM attribute_purge_tasks WITH (UPDLOCK, ROWLOCK)
+		WHERE task_id = $1`,
+	"CDS-APG-08": `SELECT TOP ($3) profile_id, traits, identity_attributes FROM profiles
+		WHERE org_id = $1 AND profile_id > $2
+		ORDER BY profile_id`,
+	"CDS-APG-09": `SELECT TOP ($4) a.profile_id, a.application_data FROM application_data a
+		JOIN profiles p ON p.profile_id = a.profile_id
+		WHERE p.org_id = $1 AND a.app_id = $2 AND a.profile_id > $3
+		ORDER BY a.profile_id`,
 }

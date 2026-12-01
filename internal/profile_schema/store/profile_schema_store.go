@@ -28,8 +28,11 @@ import (
 	"strings"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/client"
+	dbModel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
@@ -663,6 +666,13 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 	}
 	defer func() { _ = dbClient.Close() }()
 
+	// A removed identity attribute leaves its values on the profiles; the purge worker removes them. It covers the
+	// organizations under the primary organization, which inherit the identity attributes.
+	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+
 	tx, err := dbClient.BeginTxContext(ctx)
 	if err != nil {
 		errorMsg := fmt.Sprintf("Failed to begin transaction for organization: %s", orgID)
@@ -684,6 +694,7 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 	// in unification_rules (ON DELETE CASCADE) and any other dependent tables.
 	var rows [][]interface{}
 	incomingIDs := make([]string, 0, len(attrs))
+	incomingNames := make([]string, 0, len(attrs))
 
 	for _, attr := range attrs {
 		canonicalJSON, _ := json.Marshal(attr.CanonicalValues)
@@ -691,6 +702,7 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 		attrKey := extractClaimKeyFromURI(attr.AttributeName)
 		attr.AttributeName = attrKey
 		incomingIDs = append(incomingIDs, attr.AttributeID)
+		incomingNames = append(incomingNames, attrKey)
 
 		rows = append(rows, []interface{}{
 			orgID,
@@ -736,6 +748,18 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			notInPlaceholders[i] = fmt.Sprintf("$%d", i+2)
 			deleteArgs = append(deleteArgs, id)
 		}
+		if err = recordIdentityAttributePurge(dbModel.ContextWithTx(ctx, tx), dbClient, orgID, primaryOrgID,
+			strings.Join(notInPlaceholders, ","), deleteArgs, incomingNames); err != nil {
+			errorMsg := fmt.Sprintf(
+				"Failed to record the removal of the values of stale identity attributes for organization: %s",
+				orgID)
+			logger.Debug(errorMsg, log.Error(err))
+			return errors.NewServerError(errors.ErrorMessage{
+				Code:        errors.SyncProfileSchema.Code,
+				Message:     errors.SyncProfileSchema.Message,
+				Description: errorMsg,
+			}, err)
+		}
 		staleDeleteQuery := scripts.DeleteStaleIdentityClaimsForProfileSchema.Format(
 			strings.Join(notInPlaceholders, ","))
 		if _, err = tx.ExecContext(ctx, staleDeleteQuery, deleteArgs...); err != nil {
@@ -761,7 +785,28 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			Description: errorMsg,
 		}, err)
 	}
+	purge.Wake()
 	return nil
+}
+
+// recordIdentityAttributePurge records the purge of the values of the identity attributes the identity server
+// no longer reports, before they are deleted, and cancels the purge of those it reports again: it owns their
+// values and sends them anew. notIn is the NOT IN list of the reported attribute IDs, and args its arguments
+// after the org ID.
+func recordIdentityAttributePurge(ctx context.Context, dbClient client.DBClientInterface, orgID, primaryOrgID,
+	notIn string, args []interface{}, reported []string) error {
+	results, err := dbClient.ExecuteQueryContext(ctx, scripts.GetStaleIdentityClaimNames.Format(notIn), args...)
+	if err != nil {
+		return err
+	}
+	stale := make([]string, 0, len(results))
+	for _, row := range results {
+		stale = append(stale, rows.String(row, "attribute_name"))
+	}
+	if _, err := purge.CreateTask(ctx, orgID, primaryOrgID, constants.IdentityAttributes, "", stale); err != nil {
+		return err
+	}
+	return purge.Cancel(ctx, primaryOrgID, constants.IdentityAttributes, reported)
 }
 
 func extractClaimKeyFromURI(uri string) string {

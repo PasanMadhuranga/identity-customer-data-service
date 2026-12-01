@@ -30,8 +30,10 @@ import (
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
+	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/identitysource"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	psstr "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	sharingService "github.com/wso2/identity-customer-data-service/internal/sharing/service"
@@ -111,6 +113,9 @@ func (s *ProfileSchemaService) AddProfileSchemaAttributesForScope(
 			}
 
 			if err := checkSharedNameConflict(ctx, orgID, attr.AttributeName, attr.ApplicationIdentifier); err != nil {
+				return nil, err
+			}
+			if err := checkPendingPurge(ctx, orgID, attr.AttributeName, attr.ApplicationIdentifier); err != nil {
 				return nil, err
 			}
 
@@ -575,6 +580,9 @@ func (s *ProfileSchemaService) UpdateProfileSchemaAttributeByID(ctx context.Cont
 		if err != nil {
 			return err
 		}
+		if err := checkPendingPurge(ctx, orgID, updated.AttributeName, attribute.ApplicationIdentifier); err != nil {
+			return err
+		}
 	}
 	err, isValid := s.validateSchemaAttribute(ctx, orgID, updated)
 	if !isValid {
@@ -668,7 +676,9 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		}
 	}
 
-	if err := psstr.DeleteProfileSchemaAttributeByID(ctx, orgID, attributeID); err != nil {
+	if err := deleteAndPurge(ctx, orgID, []model.ProfileSchemaAttribute{attribute}, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID)
+	}); err != nil {
 		return err
 	}
 	// Deleting the attribute deletes its sharing policies.
@@ -685,10 +695,13 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
-	if err := psstr.DeleteProfileSchemaAttributes(ctx, orgID, scope); err != nil {
+	attrs, err := psstr.GetProfileSchemaAttributesByScope(ctx, orgID, scope)
+	if err != nil {
 		return err
 	}
-	return nil
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope)
+	})
 }
 
 // GetProfileSchema retrieves the complete profile schema for the given organization ID.
@@ -769,10 +782,77 @@ func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID st
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
-	if err := psstr.DeleteProfileSchema(ctx, orgID); err != nil {
+	attrs, err := psstr.GetProfileSchemaAttributesForOrg(ctx, orgID)
+	if err != nil {
 		return err
 	}
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchema(txCtx, orgID)
+	})
+}
+
+// deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no
+// deleted attribute leaves its values behind, then wakes the purge worker. Deleting an attribute does not remove
+// its values from the profiles; the worker does, in the background.
+func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
+	deleteAttrs func(ctx context.Context) error) error {
+	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	type group struct{ scope, applicationIdentifier string }
+	groups := map[group][]string{}
+	for _, attr := range attrs {
+		scope, _, _ := strings.Cut(attr.AttributeName, ".")
+		key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
+		groups[key] = append(groups[key], attr.AttributeName)
+	}
+	err = profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+		if err := deleteAttrs(txCtx); err != nil {
+			return err
+		}
+		for key, names := range groups {
+			if _, err := purge.CreateTask(txCtx, orgID, primaryOrgID, key.scope, key.applicationIdentifier,
+				names); err != nil {
+				return errors2.NewServerError(errors2.ErrorMessage{
+					Code:        errors2.DeleteProfileSchema.Code,
+					Message:     errors2.DeleteProfileSchema.Message,
+					Description: "Error recording the removal of the values of the deleted attributes",
+				}, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(groups) > 0 {
+		purge.Wake()
+	}
 	return nil
+}
+
+// checkPendingPurge refuses an attribute name whose values, from an attribute of that name deleted earlier, are
+// still being removed. The new attribute would otherwise take up the old values.
+func checkPendingPurge(ctx context.Context, orgID, attributeName, applicationIdentifier string) error {
+	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	scope, _, _ := strings.Cut(attributeName, ".")
+	pending, err := purge.IsPending(ctx, primaryOrgID, scope, applicationIdentifier, attributeName)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		return nil
+	}
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:    errors2.AttributeValuesBeingRemoved.Code,
+		Message: errors2.AttributeValuesBeingRemoved.Message,
+		Description: fmt.Sprintf("The values of the deleted attribute '%s' are still being removed from the "+
+			"profiles. Try again once they are removed.", attributeName),
+	}, http.StatusConflict)
 }
 
 func keysOf(m map[string]bool) []string {

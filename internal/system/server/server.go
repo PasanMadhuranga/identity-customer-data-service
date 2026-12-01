@@ -177,6 +177,9 @@ func Run(cdsHome string) {
 	// Initialize the temporary profile cleanup worker
 	workers.StartTemporaryProfileCleanupWorker()
 
+	// Initialize the worker that removes the values of deleted schema attributes
+	workers.StartAttributePurgeWorker()
+
 	serverAddr := fmt.Sprintf("%s:%d", cdsConfig.Addr.Host, cdsConfig.Addr.Port)
 	publicMux, syncMux := initMultiplexers(cdsConfig.SyncSeparate())
 	mux := logStreams.wrap(newCORSMiddleware(publicMux))
@@ -279,6 +282,7 @@ func Run(cdsHome string) {
 		{name: "schema sync", stop: workers.StopSchemaSyncWorker},
 		{name: "cookie cleanup", stop: workers.StopCookieCleanupWorker},
 		{name: "temporary profile cleanup", stop: workers.StopTemporaryProfileCleanupWorker},
+		{name: "attribute purge", stop: workers.StopAttributePurgeWorker},
 		{name: "unification rule index", stop: workers.StopIndexJobs},
 	}
 

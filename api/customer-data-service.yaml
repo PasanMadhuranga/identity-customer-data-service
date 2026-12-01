@@ -537,7 +537,11 @@ paths:
       tags: [Profile Schema]
       summary: Delete the whole profile schema
       description: |
-        <b>Scope required:</b> `profile_schema:delete`
+        Deleting removes the attributes from the schema at once. Their values are removed from the
+        profiles in the background; until then, reads leave them out, and an attribute of the same
+        name cannot be created (409, `CDS-13007`).
+
+        <br><b>Scope required:</b> `profile_schema:delete`
       operationId: deleteProfileSchema
       responses:
         '204':
@@ -701,7 +705,9 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: Conflict. An attribute conflicts with one that already exists.
+          description: |
+            Conflict. An attribute conflicts with one that already exists, or the values of a
+            deleted attribute of the same name are still being removed (`CDS-13007`).
           content:
             application/json:
               schema:
@@ -714,6 +720,10 @@ paths:
       description: |
         Not allowed for `identity_attributes`, which
         returns a 405.
+
+        Deleting removes the attributes from the schema at once. Their values are removed from the
+        profiles in the background; until then, reads leave them out, and an attribute of the same
+        name cannot be created (409, `CDS-13007`).
 
         <br><b>Scope required:</b> `profile_schema:delete`
       operationId: deleteProfileSchemaForScope
@@ -840,6 +850,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            Conflict. The new name is used by an attribute shared with the organization, or the
+            values of a deleted attribute of that name are still being removed (`CDS-13007`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalServerError'
     delete:
@@ -850,6 +868,10 @@ paths:
         A shared or inherited attribute is read-only and gives a 403. An attribute that is a
         sub-attribute of another attribute cannot be deleted until it is removed from its
         parent, which gives a 400.
+
+        Deleting removes the attributes from the schema at once. Their values are removed from the
+        profiles in the background; until then, reads leave them out, and an attribute of the same
+        name cannot be created (409, `CDS-13007`).
 
         <br><b>Scope required:</b> `profile_schema:delete`
       operationId: deleteProfileSchemaAttribute

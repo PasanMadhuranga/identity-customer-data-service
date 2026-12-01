@@ -305,4 +305,14 @@ LEFT JOIN profile_reference r
 	"CDS-SVC-03": `SELECT org_id FROM org_service_credentials FETCH FIRST 1 ROWS ONLY`,
 
 	"CDS-SYS-01": `SELECT 1 FROM dual`,
+
+	"CDS-APG-08": `SELECT profile_id, traits, identity_attributes FROM profiles
+		WHERE org_id = $1 AND ($2 IS NULL OR profile_id > $2)
+		ORDER BY profile_id
+		FETCH FIRST $3 ROWS ONLY`,
+	"CDS-APG-09": `SELECT a.profile_id, a.application_data FROM application_data a
+		JOIN profiles p ON p.profile_id = a.profile_id
+		WHERE p.org_id = $1 AND a.app_id = $2 AND ($3 IS NULL OR a.profile_id > $3)
+		ORDER BY a.profile_id
+		FETCH FIRST $4 ROWS ONLY`,
 }

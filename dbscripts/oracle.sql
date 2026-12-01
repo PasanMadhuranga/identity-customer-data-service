@@ -278,5 +278,20 @@ BEGIN
     )~');
     ddl('CREATE INDEX idx_rejection_pairs_org_id_p1 ON rejection_pairs (org_id, profile_id_1)');
     ddl('CREATE INDEX idx_rejection_pairs_org_id_p2 ON rejection_pairs (org_id, profile_id_2)');
+    ddl(q'~CREATE TABLE attribute_purge_tasks
+    (
+        task_id                VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
+        org_id                 VARCHAR2(255 CHAR) NOT NULL,
+        primary_org_id         VARCHAR2(255 CHAR) NOT NULL,
+        scope                  VARCHAR2(50 CHAR) NOT NULL,
+        application_identifier VARCHAR2(255 CHAR),
+        attribute_names        CLOB NOT NULL,
+        cursor_org_id          VARCHAR2(255 CHAR),
+        cursor_profile_id      VARCHAR2(36 CHAR),
+        lease_owner            VARCHAR2(255 CHAR),
+        lease_until            TIMESTAMP(6) WITH TIME ZONE,
+        created_at             TIMESTAMP(6) WITH TIME ZONE DEFAULT FROM_TZ(SYS_EXTRACT_UTC(SYSTIMESTAMP), 'UTC') NOT NULL
+    )~');
+    ddl('CREATE INDEX idx_attribute_purge_tasks_primary ON attribute_purge_tasks (primary_org_id, scope)');
 END;
 /

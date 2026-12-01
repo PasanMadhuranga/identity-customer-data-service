@@ -303,3 +303,23 @@ CREATE TABLE dbo.rejection_pairs
 CREATE INDEX idx_rejection_pairs_org_id_p1 ON dbo.rejection_pairs (org_id, profile_id_1);
 CREATE INDEX idx_rejection_pairs_org_id_p2 ON dbo.rejection_pairs (org_id, profile_id_2);
 END;
+
+-- Values of deleted schema attributes still stored on profiles, removed by the purge worker.
+IF OBJECT_ID(N'dbo.attribute_purge_tasks', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.attribute_purge_tasks
+(
+    task_id                NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+    org_id                 NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    primary_org_id         NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    scope                  NVARCHAR(50) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    application_identifier NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
+    attribute_names        NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    cursor_org_id          NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
+    cursor_profile_id      NVARCHAR(36) COLLATE Latin1_General_100_BIN2,
+    lease_owner            NVARCHAR(255) COLLATE Latin1_General_100_BIN2,
+    lease_until            DATETIME2(6),
+    created_at             DATETIME2(6) NOT NULL DEFAULT SYSUTCDATETIME()
+);
+CREATE INDEX idx_attribute_purge_tasks_primary ON dbo.attribute_purge_tasks (primary_org_id, scope);
+END;

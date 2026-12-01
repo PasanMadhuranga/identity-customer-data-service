@@ -347,3 +347,20 @@ CREATE INDEX IF NOT EXISTS idx_organizations_primary
 -- ================================
 CREATE INDEX IF NOT EXISTS idx_resource_sharing_policy_owning_org_type
     ON resource_sharing_policy (owning_org_id, resource_type);
+
+-- Values of deleted schema attributes still stored on profiles, removed by the purge worker.
+CREATE TABLE IF NOT EXISTS attribute_purge_tasks
+(
+    task_id                VARCHAR(36)  PRIMARY KEY,
+    org_id                 VARCHAR(255) NOT NULL,
+    primary_org_id         VARCHAR(255) NOT NULL,
+    scope                  VARCHAR(50)  NOT NULL,
+    application_identifier VARCHAR(255),
+    attribute_names        TEXT         NOT NULL,
+    cursor_org_id          VARCHAR(255),
+    cursor_profile_id      VARCHAR(36),
+    lease_owner            VARCHAR(255),
+    lease_until            TIMESTAMPTZ,
+    created_at             TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_attribute_purge_tasks_primary ON attribute_purge_tasks (primary_org_id, scope);

@@ -1,0 +1,179 @@
+/*
+ * Copyright (c) (2025-2026), Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package workers
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+)
+
+// purgeProfile stores a profile of an organization with traits, and the reference row a write locks.
+func purgeProfile(t *testing.T, db *sql.DB, orgID, profileID, traits string) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO profiles (profile_id, org_id, traits, identity_attributes, created_at, updated_at,
+		location) VALUES (?, ?, ?, '{}', ?, ?, '')`, profileID, orgID, traits, time.Unix(1000, 0).UTC(),
+		time.Unix(1000, 0).UTC())
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO profile_reference (profile_id, org_id, profile_status, reference_reason)
+		VALUES (?, ?, 'REFERENCE_PROFILE', '')`, profileID, orgID)
+	require.NoError(t, err)
+}
+
+func traitsOf(t *testing.T, db *sql.DB, profileID string) map[string]interface{} {
+	t.Helper()
+	var raw string
+	require.NoError(t, db.QueryRow(`SELECT traits FROM profiles WHERE profile_id = ?`, profileID).Scan(&raw))
+	traits := map[string]interface{}{}
+	require.NoError(t, json.Unmarshal([]byte(raw), &traits))
+	return traits
+}
+
+func pendingTasks(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM attribute_purge_tasks`).Scan(&count))
+	return count
+}
+
+// TestPurgeRemovesTheValuesOfDeletedAttributesFromEveryOrganizationOfTheTree covers a trait and a sub-attribute
+// deleted in the primary organization, and application data of one application. The values go from every
+// profile of the tree, merged profiles included; the other values and the update time stay, and a sub
+// organization that defines a trait of the same name keeps its values.
+func TestPurgeRemovesTheValuesOfDeletedAttributesFromEveryOrganizationOfTheTree(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`INSERT INTO organizations (org_id, org_handle, primary_org_id, status)
+		VALUES ('org-sub', 'sub', ?, 'ACTIVE'), ('org-zsub', 'zsub', ?, 'ACTIVE')`, tenantOrg.ID, tenantOrg.ID)
+	require.NoError(t, err)
+	schemaAttribute(t, db, "traits.city", "string", "")
+	_, err = db.Exec(`INSERT INTO profile_schema (attribute_id, org_id, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, scope) VALUES ('attr-sub-tier', 'org-sub',
+		'traits.tier', 'tier', 'string', 'overwrite', '', 'readWrite', 'traits')`)
+	require.NoError(t, err)
+
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold","city":"Kandy","address":{"zip":"1","line":"a"}}`)
+	purgeProfile(t, db, tenantOrg.ID, "p2", `{"city":"Galle"}`)
+	purgeProfile(t, db, tenantOrg.ID, "p3", `{"tier":"silver"}`)
+	_, err = db.Exec(`UPDATE profile_reference SET profile_status = 'MERGED_TO', reference_profile_id = 'p1'
+		WHERE profile_id = 'p3'`)
+	require.NoError(t, err)
+	purgeProfile(t, db, "org-sub", "s1", `{"tier":"bronze"}`)
+	purgeProfile(t, db, "org-zsub", "z1", `{"tier":"bronze","city":"Matara"}`)
+	_, err = db.Exec(`INSERT INTO application_data (profile_id, app_id, application_data) VALUES
+		('p1', 'app-1', '{"app_specific_data":{"theme":"dark","lang":"en"}}'),
+		('p1', 'app-2', '{"app_specific_data":{"theme":"light"}}')`)
+	require.NoError(t, err)
+
+	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "",
+		[]string{"traits.tier", "traits.address.zip"})
+	require.NoError(t, err)
+	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.ApplicationData, "app-1",
+		[]string{"application_data.theme"})
+	require.NoError(t, err)
+
+	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+
+	assert.Equal(t, map[string]interface{}{"city": "Kandy", "address": map[string]interface{}{"line": "a"}},
+		traitsOf(t, db, "p1"))
+	assert.Equal(t, map[string]interface{}{"city": "Galle"}, traitsOf(t, db, "p2"))
+	assert.Empty(t, traitsOf(t, db, "p3"), "a merged profile is purged too")
+	assert.Equal(t, map[string]interface{}{"tier": "bronze"}, traitsOf(t, db, "s1"),
+		"the sub organization defines its own tier")
+	assert.Equal(t, map[string]interface{}{"city": "Matara"}, traitsOf(t, db, "z1"))
+
+	var app1, app2 string
+	require.NoError(t, db.QueryRow(`SELECT application_data FROM application_data WHERE profile_id = 'p1'
+		AND app_id = 'app-1'`).Scan(&app1))
+	require.NoError(t, db.QueryRow(`SELECT application_data FROM application_data WHERE profile_id = 'p1'
+		AND app_id = 'app-2'`).Scan(&app2))
+	assert.JSONEq(t, `{"app_specific_data":{"lang":"en"}}`, app1)
+	assert.JSONEq(t, `{"app_specific_data":{"theme":"light"}}`, app2, "another application keeps its data")
+
+	var updated time.Time
+	require.NoError(t, db.QueryRow(`SELECT updated_at FROM profiles WHERE profile_id = 'p1'`).Scan(&updated))
+	assert.True(t, updated.Equal(time.Unix(1000, 0)), "a purge is not an update of the profile")
+	assert.Zero(t, pendingTasks(t, db))
+}
+
+// TestPurgeResumesFromItsCursor covers a node that stopped after the first profiles: the next run starts after
+// the stored cursor and does not read the profiles before it again.
+func TestPurgeResumesFromItsCursor(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold"}`)
+	purgeProfile(t, db, tenantOrg.ID, "p2", `{"tier":"gold"}`)
+	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE attribute_purge_tasks SET cursor_org_id = ?, cursor_profile_id = 'p1',
+		lease_owner = 'node-gone', lease_until = ? WHERE task_id = ?`, tenantOrg.ID,
+		time.Now().UTC().Add(-time.Minute), task.TaskID)
+	require.NoError(t, err)
+
+	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+
+	assert.Equal(t, map[string]interface{}{"tier": "gold"}, traitsOf(t, db, "p1"), "before the cursor")
+	assert.Empty(t, traitsOf(t, db, "p2"))
+	assert.Zero(t, pendingTasks(t, db))
+}
+
+// TestPurgeLeavesATaskAnotherNodeHolds covers two nodes: the one without the lease does nothing.
+func TestPurgeLeavesATaskAnotherNodeHolds(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold"}`)
+	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+	_, err = purge.Claim(ctx, task.TaskID, "node-2", time.Now().UTC(), time.Minute)
+	require.NoError(t, err)
+
+	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+
+	assert.Equal(t, map[string]interface{}{"tier": "gold"}, traitsOf(t, db, "p1"))
+	assert.Equal(t, 1, pendingTasks(t, db))
+}
+
+// TestAWakeStartsThePurgeOfTheRunningWorker covers the worker as the server runs it: a delete wakes it, it
+// removes the values without waiting for its next check, and it stops on shutdown.
+func TestAWakeStartsThePurgeOfTheRunningWorker(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold","city":"Kandy"}`)
+	StartAttributePurgeWorker()
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(t, StopAttributePurgeWorker(stopCtx))
+	})
+
+	_, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+	purge.Wake()
+
+	require.Eventually(t, func() bool { return pendingTasks(t, db) == 0 }, 5*time.Second, 20*time.Millisecond)
+	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
+}

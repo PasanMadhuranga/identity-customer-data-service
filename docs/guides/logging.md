@@ -190,7 +190,7 @@ Profiles:
 | `profile.create` | `POST /profiles` | |
 | `profile.update` | `PATCH /profiles/{profileId}` | |
 | `profile.delete` | `DELETE /profiles/{profileId}` | |
-| `profile.sync` | `POST /profiles/sync` | `sync_event`, `synced_org` |
+| `profile.sync` | `POST /profiles/sync` | `sync_event` |
 | `profile.link` | `POST /profiles/link` | `user_id` |
 | `profile.merge` | Profile unification (worker or approved review task) | `merged_profile_ids`, `reason` |
 | `profile_consent.update` | `PUT /profiles/{profileId}/consents` | |
@@ -200,7 +200,7 @@ Profile schema:
 | Event | Operation | Details |
 |---|---|---|
 | `profile_schema.delete` | `DELETE /profile-schema` | |
-| `profile_schema.sync` | `POST /profile-schema/sync` | `sync_event`, `synced_org` |
+| `profile_schema.sync` | `POST /profile-schema/sync` | `sync_event` |
 | `profile_schema_attribute.create` | `POST /profile-schema/{scope}` | `scope` |
 | `profile_schema_attribute.update` | `PUT /profile-schema/{scope}/{attrID}` | `scope` |
 | `profile_schema_attribute.delete` | `DELETE /profile-schema/{scope}/{attrID}`, `DELETE /profile-schema/{scope}` | `scope` |

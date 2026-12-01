@@ -639,18 +639,3 @@ func TestLinkProfileKeepsOnlyTheAnonymousValuesTheUserProfileLacks(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]interface{}{"phone": "111"}, stored.IdentityAttributes)
 }
-
-func TestSyncAuditNamesTheSyncedOrganizationByID(t *testing.T) {
-	env := newSyncEnv(t)
-
-	_, record := env.syncAudited(t, env.event(constants.AddUserEvent, "u-1", emailClaim("a@b.c")))
-	details := record["details"].(map[string]any)
-	assert.Equal(t, map[string]any{"id": env.orgID}, details["synced_org"])
-
-	event := env.event(constants.AddUserEvent, "u-2", emailClaim("b@b.c"))
-	event["orgHandle"] = "unknown-org"
-	_, record = env.syncAudited(t, event)
-	details = record["details"].(map[string]any)
-	assert.Equal(t, map[string]any{"handle": "unknown-org"}, details["synced_org"],
-		"an organization that CDS does not know keeps its handle")
-}

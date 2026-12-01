@@ -971,8 +971,6 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	audit.AddDetail(ctx, "sync_event", profileSync.Event)
 	identityClaims := profileSync.Claims
 	orgHandle := profileSync.OrgHandle
-	// The body names the organization of the user, which can differ from the organization of the path.
-	addSyncedOrg(ctx, orgHandle, "")
 
 	if orgHandle == "" {
 		// orgHandle = utils.ExtractOrgHandleFromPath(request)
@@ -992,9 +990,6 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	if err != nil {
 		utils.HandleError(writer, err)
 		return
-	}
-	if known {
-		addSyncedOrg(ctx, orgHandle, org.ID)
 	}
 	if !known || !isCDSEnabled(ctx, org.ID) {
 		// An organization that CDS does not know has no org ID.
@@ -1521,17 +1516,6 @@ func extractClaimKeyFromLocalURI(localURI string) string {
 // isLinkedToAnotherUser reports whether the profile already belongs to a user other than userID.
 // For a merged (child) profile, GetProfile returns the user ID of the profile it is merged into, so this
 // also covers that profile.
-// addSyncedOrg records the organization of a sync event: by its ID when CDS knows it, else by its
-// handle.
-func addSyncedOrg(ctx context.Context, handle, orgID string) {
-	switch {
-	case orgID != "":
-		audit.AddDetail(ctx, "synced_org", map[string]string{"id": orgID})
-	case handle != "":
-		audit.AddDetail(ctx, "synced_org", map[string]string{"handle": handle})
-	}
-}
-
 // auditTargetOf returns the ID of the profile that a change to profile writes. A profile that is
 // merged into another one is changed through its master profile.
 func auditTargetOf(profile *model.ProfileResponse) string {

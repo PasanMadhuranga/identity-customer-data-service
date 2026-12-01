@@ -156,9 +156,9 @@ func (a *WSO2ISAdapter) GetOrganization(_ context.Context, primaryHandle, orgID 
 }
 
 // FetchUserClaims reads the user over SCIM and maps the attributes to claims.
-func (a *WSO2ISAdapter) FetchUserClaims(_ context.Context, primaryHandle, userID string) (map[string]interface{},
+func (a *WSO2ISAdapter) FetchUserClaims(ctx context.Context, primaryHandle, userID string) (map[string]interface{},
 	bool, error) {
-	return a.client.GetUserClaims(primaryHandle, userID)
+	return a.client.GetUserClaims(ctx, primaryHandle, userID)
 }
 
 // IdentityAttributeSourceHandle returns the handle of the primary organization. In IS, a sub

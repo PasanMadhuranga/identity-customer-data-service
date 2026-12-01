@@ -19,6 +19,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -26,6 +27,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 )
 
 const (
@@ -137,7 +141,7 @@ func TestSCIMUserToClaimsJoinsTheValuesOfAMultiValuedAttribute(t *testing.T) {
 // userClaimsServer is a stub IS with a user, and the core and User SCIM dialects.
 func userClaimsServer(t *testing.T, org string, userStatus int) (*identityServer, *IdentityClient, *int) {
 	t.Helper()
-	claimMappingCache.Clear()
+	useClaimMappingCache(t)
 	is, c := newIdentityServer(t, false)
 	dialectReads := 0
 	is.handle("/t/"+org+"/scim2/Users/u-1", func(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +183,7 @@ func userClaimsServer(t *testing.T, org string, userStatus int) (*identityServer
 func TestGetUserClaimsReadsTheUserWithTheUserManagementScope(t *testing.T) {
 	is, c, dialectReads := userClaimsServer(t, "acme", http.StatusOK)
 
-	claims, found, err := c.GetUserClaims("acme", "u-1")
+	claims, found, err := c.GetUserClaims(context.Background(), "acme", "u-1")
 
 	require.NoError(t, err)
 	assert.True(t, found)
@@ -192,7 +196,7 @@ func TestGetUserClaimsReadsTheUserWithTheUserManagementScope(t *testing.T) {
 	assert.ElementsMatch(t, []string{"internal_claim_meta_view", "internal_user_mgt_view"},
 		strings.Fields(is.tokenRequests[0].Get("scope")))
 
-	_, _, err = c.GetUserClaims("acme", "u-1")
+	_, _, err = c.GetUserClaims(context.Background(), "acme", "u-1")
 	require.NoError(t, err)
 	assert.Equal(t, 1, *dialectReads, "the claim mappings of the organization are cached")
 }
@@ -200,7 +204,7 @@ func TestGetUserClaimsReadsTheUserWithTheUserManagementScope(t *testing.T) {
 func TestGetUserClaimsReportsAUserTheIdentityServerDoesNotHave(t *testing.T) {
 	_, c, _ := userClaimsServer(t, "acme", http.StatusNotFound)
 
-	claims, found, err := c.GetUserClaims("acme", "u-1")
+	claims, found, err := c.GetUserClaims(context.Background(), "acme", "u-1")
 
 	require.NoError(t, err)
 	assert.False(t, found)
@@ -210,7 +214,7 @@ func TestGetUserClaimsReportsAUserTheIdentityServerDoesNotHave(t *testing.T) {
 func TestGetUserClaimsFailsWhenTheUserCannotBeRead(t *testing.T) {
 	_, c, _ := userClaimsServer(t, "acme", http.StatusInternalServerError)
 
-	_, found, err := c.GetUserClaims("acme", "u-1")
+	_, found, err := c.GetUserClaims(context.Background(), "acme", "u-1")
 
 	requireServerError(t, err)
 	assert.False(t, found)
@@ -219,9 +223,9 @@ func TestGetUserClaimsFailsWhenTheUserCannotBeRead(t *testing.T) {
 func TestGetUserClaimsRefusesAnInvalidOrganizationOrUser(t *testing.T) {
 	_, c := newIdentityServer(t, false)
 
-	_, _, err := c.GetUserClaims("acme", " ")
+	_, _, err := c.GetUserClaims(context.Background(), "acme", " ")
 	assert.Error(t, err)
-	_, _, err = c.GetUserClaims("../acme", "u-1")
+	_, _, err = c.GetUserClaims(context.Background(), "../acme", "u-1")
 	assert.Error(t, err)
 }
 
@@ -234,8 +238,19 @@ func TestGetUserClaimsErrorsDoNotCarryTheUserID(t *testing.T) {
 		_ = conn.Close()
 	})
 
-	_, _, err := c.GetUserClaims("acme", "secret-user-id")
+	_, _, err := c.GetUserClaims(context.Background(), "acme", "secret-user-id")
 
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "secret-user-id")
+}
+
+// useClaimMappingCache installs an empty, enabled claim mapping cache for the test, as the server does
+// at start, and restores the previous cache after it.
+func useClaimMappingCache(t *testing.T) {
+	t.Helper()
+	cm, err := cache.Initialize(config.CacheConfig{})
+	require.NoError(t, err)
+	previous := claimMappingCache
+	InitializeCache(cm)
+	t.Cleanup(func() { claimMappingCache = previous })
 }

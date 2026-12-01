@@ -73,7 +73,7 @@ complete permanent profile, CDD reads the user from IS:
    `internal_user_mgt_view`, IS returns 403, and CDD creates no permanent profile.
 2. Reads the user: `GET /t/{org}/scim2/Users/{userId}`.
 3. Maps the SCIM attributes to IS claims with the SCIM claim mappings of the organization, which it
-   caches for five minutes. Group and role memberships are not mapped, and neither are identity
+   caches for five minutes by default (`cache.caches.scim_claim_mappings` in `deployment.yaml`). Group and role memberships are not mapped, and neither are identity
    claims (`http://wso2.org/claims/identity/*`, such as `accountLocked` or
    `lastPasswordUpdateTime`), which describe the account rather than the user. SCIM has no way to
    leave them out of the user, as they share the `urn:scim:wso2:schema` extension with user

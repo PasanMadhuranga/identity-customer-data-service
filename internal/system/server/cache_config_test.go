@@ -45,13 +45,13 @@ func settingsOf(t *testing.T, cfg config.CacheConfig) []cache.Setting {
 }
 
 func TestTheServerMakesEveryCache(t *testing.T) {
-	names := make([]string, 0, 7)
+	names := make([]string, 0, 8)
 	for _, s := range settingsOf(t, config.CacheConfig{}) {
 		names = append(names, s.Name)
 	}
 
-	assert.Equal(t, []string{"cors_origins", "organization_refs", "profile_schema", "unification_rules",
-		"unknown_cors_handles", "unknown_org_handles", "value_rarity"}, names)
+	assert.Equal(t, []string{"cors_origins", "organization_refs", "profile_schema", "scim_claim_mappings",
+		"unification_rules", "unknown_cors_handles", "unknown_org_handles", "value_rarity"}, names)
 }
 
 func TestTheDefaultSizeOfEachCache(t *testing.T) {

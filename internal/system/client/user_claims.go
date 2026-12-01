@@ -19,6 +19,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -48,9 +49,11 @@ const (
 	scimUserDialect = "urn:ietf:params:scim:schemas:core:2.0:User"
 )
 
-// claimMappingTTL is how long the SCIM claim mappings of an organization are reused. A claim
+// claimMappingTTL is how long the SCIM claim mappings of an organization are reused by default. A claim
 // mapping changed in the identity server reaches the claims of a fetched user within it.
 const claimMappingTTL = 5 * time.Minute
+
+const claimMappingsCacheName = "scim_claim_mappings"
 
 // excludedUserClaims are claims that GetUserClaims never returns: memberships, not attributes of
 // the user, which the identity server does not send with a user either.
@@ -75,14 +78,21 @@ type scimClaimMapping struct {
 	LocalURI string
 }
 
-var claimMappingCache = cache.NewCache(claimMappingTTL)
+// claimMappingCache holds the SCIM claim mappings of each organization, keyed by org handle.
+var claimMappingCache = cache.Disabled[[]scimClaimMapping](claimMappingsCacheName)
+
+// InitializeCache gets the claim mapping cache from the cache manager.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	claimMappingCache = cache.GetCache[[]scimClaimMapping](cm, claimMappingsCacheName, claimMappingTTL)
+}
 
 // GetUserClaims returns the claims of a user of a primary organization, keyed by local claim URI,
 // with the values as the identity server sends the claims of a new user: strings, with the values
 // of a multi-valued claim separated by commas. It reads the user over SCIM and maps the attributes
 // with the SCIM claim mappings of the organization. found is false when the identity server has no
 // such user.
-func (c *IdentityClient) GetUserClaims(orgHandle, userID string) (map[string]interface{}, bool, error) {
+func (c *IdentityClient) GetUserClaims(ctx context.Context, orgHandle, userID string) (map[string]interface{},
+	bool, error) {
 	if strings.TrimSpace(userID) == "" {
 		return nil, false, fmt.Errorf("a user ID is required to fetch the claims of a user")
 	}
@@ -105,7 +115,7 @@ func (c *IdentityClient) GetUserClaims(orgHandle, userID string) (map[string]int
 			orgHandle), withoutUserURL(status, err))
 	}
 
-	mappings, err := c.scimClaimMappings(orgHandle, token)
+	mappings, err := c.scimClaimMappings(ctx, orgHandle, token)
 	if err != nil {
 		return nil, false, err
 	}
@@ -114,11 +124,9 @@ func (c *IdentityClient) GetUserClaims(orgHandle, userID string) (map[string]int
 
 // scimClaimMappings returns the SCIM claim mappings of the organization, from the cache when it
 // has them.
-func (c *IdentityClient) scimClaimMappings(orgHandle, token string) ([]scimClaimMapping, error) {
-	if cached, ok := claimMappingCache.Get(orgHandle); ok {
-		if mappings, ok := cached.([]scimClaimMapping); ok {
-			return mappings, nil
-		}
+func (c *IdentityClient) scimClaimMappings(ctx context.Context, orgHandle, token string) ([]scimClaimMapping, error) {
+	if mappings, ok := claimMappingCache.Get(ctx, cache.CacheKey{Key: orgHandle}); ok {
+		return mappings, nil
 	}
 
 	endpoint, err := orgEndpoint(c.BaseURL, orgHandle, "/t/"+orgHandle+"/api/server/v1/claim-dialects")
@@ -166,7 +174,7 @@ func (c *IdentityClient) scimClaimMappings(orgHandle, token string) ([]scimClaim
 			})
 		}
 	}
-	claimMappingCache.Set(orgHandle, mappings)
+	_ = claimMappingCache.Set(ctx, cache.CacheKey{Key: orgHandle}, mappings)
 	return mappings, nil
 }
 

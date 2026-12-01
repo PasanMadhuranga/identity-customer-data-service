@@ -174,5 +174,6 @@ func AllQueries() map[string]model.DBQuery {
 		"GetApplicationDataForPurge":           GetApplicationDataForPurge,
 		"UpdateApplicationDataForPurge":        UpdateApplicationDataForPurge,
 		"GetStaleIdentityClaimNames":           GetStaleIdentityClaimNames,
+		"ProbeAttributePurgeTasks":             ProbeAttributePurgeTasks,
 	}
 }

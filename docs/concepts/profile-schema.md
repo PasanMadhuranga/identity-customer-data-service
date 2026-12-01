@@ -101,6 +101,8 @@ Deleting an attribute removes it from the schema at once. Its values on the prof
 - Until the purge is done, reads leave the values out, and a profile filter on the attribute matches no profile. Each node keeps the pending purges in memory, so this needs no extra query on a read. Another node learns of a delete within 30 seconds.
 - Until the purge is done, an attribute of the same name cannot be created, or another attribute renamed to it: the request fails with `409 CDS-13007`. The new attribute would otherwise take up the old values.
 
+A database created before the `attribute_purge_tasks` table was added keeps working without it: deleting, creating and renaming attributes and the schema sync work as before, the values of a deleted attribute stay on the profiles, and the server logs a warning. Once the table is created from `dbscripts/`, the purge works within 30 seconds, without a restart.
+
 An identity attribute that the identity server stops reporting is deleted and purged the same way. If the identity server reports it again before the purge is done, the purge is cancelled and the values stay, since the identity server owns them.
 
 ---

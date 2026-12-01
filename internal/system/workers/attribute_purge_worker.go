@@ -24,7 +24,6 @@ import (
 	"os"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -154,8 +153,6 @@ func purgeOwner() string {
 
 type attributePurgeRunner struct {
 	owner string
-	// warned is set once the missing task table has been reported.
-	warned atomic.Bool
 }
 
 // run loads the pending purges, then works on each task no other node holds.
@@ -173,15 +170,14 @@ func (r *attributePurgeRunner) run(ctx context.Context) {
 // covers.
 func (r *attributePurgeRunner) refresh(ctx context.Context) ([]purge.Task, map[string][]string) {
 	logger := log.GetLogger()
-	tasks, err := purge.AllTasks(ctx)
-	if err != nil {
-		if r.warned.CompareAndSwap(false, true) {
-			logger.Warn("Could not read the pending attribute purges. A database upgraded from an earlier "+
-				"release needs the attribute_purge_tasks table; see the upgrade notes.", log.Error(err))
-		}
+	if !purge.Available(ctx) {
 		return nil, nil
 	}
-	r.warned.Store(false)
+	tasks, err := purge.AllTasks(ctx)
+	if err != nil {
+		logger.Debug("Could not read the pending attribute purges", log.Error(err))
+		return nil, nil
+	}
 
 	orgsByTask := make(map[string][]string, len(tasks))
 	for _, task := range tasks {

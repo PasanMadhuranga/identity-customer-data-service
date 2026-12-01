@@ -667,10 +667,15 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 	defer func() { _ = dbClient.Close() }()
 
 	// A removed identity attribute leaves its values on the profiles; the purge worker removes them. It covers the
-	// organizations under the primary organization, which inherit the identity attributes.
-	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
-	if err != nil {
-		return err
+	// organizations under the primary organization, which inherit the identity attributes. Without the task
+	// table, the sync works as before and the values stay. The check runs before the transaction, since a failed
+	// statement aborts a PostgreSQL transaction.
+	recordPurge := purge.Available(ctx)
+	primaryOrgID := orgID
+	if recordPurge {
+		if primaryOrgID, err = purge.PrimaryOrgID(ctx, orgID); err != nil {
+			return err
+		}
 	}
 
 	tx, err := dbClient.BeginTxContext(ctx)
@@ -748,17 +753,20 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			notInPlaceholders[i] = fmt.Sprintf("$%d", i+2)
 			deleteArgs = append(deleteArgs, id)
 		}
-		if err = recordIdentityAttributePurge(dbModel.ContextWithTx(ctx, tx), dbClient, orgID, primaryOrgID,
-			strings.Join(notInPlaceholders, ","), deleteArgs, incomingNames); err != nil {
-			errorMsg := fmt.Sprintf(
-				"Failed to record the removal of the values of stale identity attributes for organization: %s",
-				orgID)
-			logger.Debug(errorMsg, log.Error(err))
-			return errors.NewServerError(errors.ErrorMessage{
-				Code:        errors.SyncProfileSchema.Code,
-				Message:     errors.SyncProfileSchema.Message,
-				Description: errorMsg,
-			}, err)
+		if recordPurge {
+			err = recordIdentityAttributePurge(dbModel.ContextWithTx(ctx, tx), dbClient, orgID, primaryOrgID,
+				strings.Join(notInPlaceholders, ","), deleteArgs, incomingNames)
+			if err != nil {
+				errorMsg := fmt.Sprintf(
+					"Failed to record the removal of the values of stale identity attributes for organization: %s",
+					orgID)
+				logger.Debug(errorMsg, log.Error(err))
+				return errors.NewServerError(errors.ErrorMessage{
+					Code:        errors.SyncProfileSchema.Code,
+					Message:     errors.SyncProfileSchema.Message,
+					Description: errorMsg,
+				}, err)
+			}
 		}
 		staleDeleteQuery := scripts.DeleteStaleIdentityClaimsForProfileSchema.Format(
 			strings.Join(notInPlaceholders, ","))

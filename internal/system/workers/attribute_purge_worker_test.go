@@ -22,6 +22,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,4 +178,44 @@ func TestAWakeStartsThePurgeOfTheRunningWorker(t *testing.T) {
 
 	require.Eventually(t, func() bool { return pendingTasks(t, db) == 0 }, 5*time.Second, 20*time.Millisecond)
 	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
+}
+
+// TestTwoNodesPurgingTheSameTaskAtOnce covers two nodes woken by the same delete: the lease lets one work on the
+// task, each profile ends up purged, and the task is finished once.
+func TestTwoNodesPurgingTheSameTaskAtOnce(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	const profiles = 2*attributePurgeBatchSize + 100
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	for i := 0; i < profiles; i++ {
+		id := fmt.Sprintf("p%04d", i)
+		_, err = tx.Exec(`INSERT INTO profiles (profile_id, org_id, traits, identity_attributes, location)
+			VALUES (?, ?, '{"tier":"gold","city":"Kandy"}', '{}', '')`, id, tenantOrg.ID)
+		require.NoError(t, err)
+		_, err = tx.Exec(`INSERT INTO profile_reference (profile_id, org_id, profile_status, reference_reason)
+			VALUES (?, ?, 'REFERENCE_PROFILE', '')`, id, tenantOrg.ID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+
+	var nodes sync.WaitGroup
+	for _, owner := range []string{"node-1", "node-2"} {
+		nodes.Add(1)
+		go func() {
+			defer nodes.Done()
+			(&attributePurgeRunner{owner: owner}).run(ctx)
+		}()
+	}
+	nodes.Wait()
+
+	var left int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE traits LIKE '%tier%'`).Scan(&left))
+	assert.Zero(t, left)
+	var kept int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE traits LIKE '%Kandy%'`).Scan(&kept))
+	assert.Equal(t, profiles, kept)
+	assert.Zero(t, pendingTasks(t, db))
 }

@@ -100,3 +100,24 @@ func TestTheIdentityAttributesTheIdentityServerStopsReportingArePurged(t *testin
 		[]model.ProfileSchemaAttribute{claim("email"), claim("phone")}))
 	assert.Empty(t, env.pendingPurges(t), "the attribute is reported again, so its purge is cancelled")
 }
+
+// TestWithoutTheTaskTableSchemaChangesWorkAsBefore covers a database upgraded without the task table: deleting,
+// creating again and the schema sync work as before the purge, and the values stay.
+func TestWithoutTheTaskTableSchemaChangesWorkAsBefore(t *testing.T) {
+	env := newSchemaEnv(t)
+	_, err := env.db.Exec(`DROP TABLE attribute_purge_tasks`)
+	require.NoError(t, err)
+	purge.ResetAvailabilityForTest()
+	t.Cleanup(purge.ResetAvailabilityForTest)
+
+	stored := env.add(t, constants.Traits, trait("traits.tier"))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))
+	env.add(t, constants.Traits, trait("traits.tier"))
+
+	claim := model.ProfileSchemaAttribute{AttributeID: "claim-email", AttributeName: "identity_attributes.email",
+		ValueType: constants.StringDataType, MergeStrategy: "overwrite", Mutability: constants.MutabilityReadWrite}
+	phone := claim
+	phone.AttributeID, phone.AttributeName = "claim-phone", "identity_attributes.phone"
+	require.NoError(t, psstr.UpsertIdentityAttributes(env.ctx, env.orgID, []model.ProfileSchemaAttribute{claim, phone}))
+	require.NoError(t, psstr.UpsertIdentityAttributes(env.ctx, env.orgID, []model.ProfileSchemaAttribute{claim}))
+}

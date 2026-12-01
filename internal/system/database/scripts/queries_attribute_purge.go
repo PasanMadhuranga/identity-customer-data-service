@@ -95,3 +95,8 @@ var UpdateApplicationDataForPurge = newQuery("CDS-APG-13",
 var GetStaleIdentityClaimNames = newQuery("CDS-APG-14",
 	`SELECT attribute_name FROM profile_schema WHERE org_id = $1 AND scope = 'identity_attributes'
 	AND attribute_id NOT IN (%s)`)
+
+// ProbeAttributePurgeTasks reads no row of the task table. It fails when the table does not exist, as on a
+// database created before the table was added.
+var ProbeAttributePurgeTasks = newQuery("CDS-APG-15",
+	`SELECT task_id FROM attribute_purge_tasks WHERE task_id = $1`)

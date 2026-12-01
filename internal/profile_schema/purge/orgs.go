@@ -39,7 +39,7 @@ func PrimaryOrgID(ctx context.Context, orgID string) (string, error) {
 	return org.PrimaryOrgID, nil
 }
 
-// OrgsOf returns every organization a task covers, in org ID order: the organizations of its tree, since a
+// OrgsOf returns every organization a task covers, sorted by org ID: the organizations of its tree, since a
 // shared or inherited attribute leaves values in sub organizations too. The organization of the task is always
 // one of them, stored or not.
 func OrgsOf(ctx context.Context, task Task) ([]string, error) {
@@ -53,8 +53,10 @@ func OrgsOf(ctx context.Context, task Task) ([]string, error) {
 	}
 	if !slices.Contains(ids, task.OrgID) {
 		ids = append(ids, task.OrgID)
-		slices.Sort(ids)
 	}
+	// The worker resumes by skipping the organizations that sort before its cursor, so the order is Go's, not the
+	// collation of the database.
+	slices.Sort(ids)
 	return ids, nil
 }
 

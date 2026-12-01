@@ -21,7 +21,6 @@ package purge
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,48 +111,13 @@ func newPurgeDB(t *testing.T) {
 	})
 }
 
-func TestALeasedTaskIsTakenOnlyOnceItsLeaseEnds(t *testing.T) {
-	newPurgeDB(t)
-	ctx := context.Background()
-	task, err := CreateTask(ctx, "org-a", "org-a", constants.Traits, "", []string{"traits.tier"})
-	require.NoError(t, err)
-	now := time.Now().UTC()
-
-	first, err := Claim(ctx, task.TaskID, "node-1", now, time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, first)
-
-	second, err := Claim(ctx, task.TaskID, "node-2", now.Add(30*time.Second), time.Minute)
-	require.NoError(t, err)
-	assert.Nil(t, second, "node-1 holds the lease")
-
-	first.CursorOrgID, first.CursorProfileID = "org-a", "p-5"
-	saved, err := SaveProgress(ctx, *first, now, time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, saved)
-
-	taken, err := Claim(ctx, task.TaskID, "node-2", now.Add(2*time.Minute), time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, taken, "the lease of node-1 ended")
-	assert.Equal(t, "p-5", taken.CursorProfileID, "node-2 resumes from the cursor")
-
-	stale, err := SaveProgress(ctx, *first, now.Add(2*time.Minute), time.Minute)
-	require.NoError(t, err)
-	assert.Nil(t, stale, "node-1 lost the task and stops")
-
-	require.NoError(t, Finish(ctx, *taken))
-	tasks, err := AllTasks(ctx)
-	require.NoError(t, err)
-	assert.Empty(t, tasks)
-}
-
 func TestCancelKeepsTheValuesOfTheAttributesReportedAgain(t *testing.T) {
 	newPurgeDB(t)
 	ctx := context.Background()
-	_, err := CreateTask(ctx, "org-a", "org-a", constants.IdentityAttributes, "",
+	_, err := Record(ctx, "org-a", "org-a", constants.IdentityAttributes, "",
 		[]string{"identity_attributes.phone", "identity_attributes.nickname"})
 	require.NoError(t, err)
-	_, err = CreateTask(ctx, "org-a", "org-a", constants.Traits, "", []string{"traits.phone"})
+	_, err = Record(ctx, "org-a", "org-a", constants.Traits, "", []string{"traits.phone"})
 	require.NoError(t, err)
 
 	require.NoError(t, Cancel(ctx, "org-a", constants.IdentityAttributes, []string{"identity_attributes.phone"}))

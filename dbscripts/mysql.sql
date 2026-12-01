@@ -280,19 +280,27 @@ CREATE TABLE IF NOT EXISTS rejection_pairs
     INDEX idx_rejection_pairs_org_id_p2 (org_id, profile_id_2)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Values of deleted schema attributes still stored on profiles, removed by the purge worker.
-CREATE TABLE IF NOT EXISTS attribute_purge_tasks
+-- Durable background jobs, such as the purge of the values of deleted schema attributes. One runner on every
+-- node claims them under a lease, stores their progress, and retries them after a failure.
+CREATE TABLE IF NOT EXISTS background_jobs
 (
-    task_id                VARCHAR(36)  NOT NULL PRIMARY KEY,
-    org_id                 VARCHAR(255) NOT NULL,
-    primary_org_id         VARCHAR(255) NOT NULL,
-    scope                  VARCHAR(50)  NOT NULL,
-    application_identifier VARCHAR(255),
-    attribute_names        TEXT         NOT NULL,
-    cursor_org_id          VARCHAR(255),
-    cursor_profile_id      VARCHAR(36),
-    lease_owner            VARCHAR(255),
-    lease_until            DATETIME(6),
-    created_at             DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    INDEX idx_attribute_purge_tasks_primary (primary_org_id, scope)
+    job_id          VARCHAR(36) NOT NULL PRIMARY KEY,
+    job_type        VARCHAR(64) NOT NULL,
+    job_key         VARCHAR(512) NOT NULL,
+    org_id          VARCHAR(255) NOT NULL,
+    primary_org_id  VARCHAR(255) NOT NULL,
+    status          VARCHAR(16) NOT NULL DEFAULT 'pending',
+    payload         TEXT,
+    progress        TEXT,
+    generation      INT NOT NULL DEFAULT 1,
+    run_generation  INT,
+    attempts        INT NOT NULL DEFAULT 0,
+    last_error      VARCHAR(1024),
+    not_before      DATETIME(6) NOT NULL,
+    lease_owner     VARCHAR(255),
+    lease_until     DATETIME(6),
+    created_at      DATETIME(6) NOT NULL,
+    updated_at      DATETIME(6) NOT NULL,
+    CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key),
+    INDEX idx_background_jobs_tree (primary_org_id, job_type)
 );

@@ -16,7 +16,7 @@
  * under the License.
  */
 
-package purge
+package jobs
 
 import (
 	"context"
@@ -27,8 +27,8 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
-// recheckMissingTable is how long a node trusts that the task table is missing before it looks again, so that
-// the purge starts soon after an operator creates the table, without a restart.
+// recheckMissingTable is how long a node trusts that the job table is missing before it looks again, so that
+// the jobs start soon after an operator creates the table, without a restart.
 const recheckMissingTable = 30 * time.Second
 
 var availability struct {
@@ -38,10 +38,10 @@ var availability struct {
 	checkedAt time.Time
 }
 
-// Available reports whether the task table exists. A database created before the table was added has no table
-// until its operator creates it; until then, deletes, creates, renames and the schema sync work as they did
-// before the purge, and the values of a deleted attribute stay on the profiles. Once the table is found, it is
-// not looked for again.
+// Available reports whether the job table exists. A database created before the table was added has no table
+// until its operator creates it; until then, the work that would make a job is done as before the table, as a
+// schema delete that leaves the values of the attribute on the profiles. Once the table is found, it is not
+// looked for again.
 //
 // It must run outside a transaction: on PostgreSQL, a failed statement aborts the transaction it runs in.
 func Available(ctx context.Context) bool {
@@ -55,11 +55,12 @@ func Available(ctx context.Context) bool {
 		return false
 	}
 	availability.checkedAt = now
-	results, err := run(ctx, scripts.ProbeAttributePurgeTasks)
+	results, err := run(ctx, scripts.ProbeBackgroundJobs)
 	if err != nil || len(results) == 0 || !present(results[0]["present"]) {
 		if !availability.warned {
-			log.GetLogger().Warn("The attribute_purge_tasks table is missing, so the values of deleted schema "+
-				"attributes stay on the profiles. Create it from the dbscripts of this release.", log.Error(err))
+			log.GetLogger().Warn("The background_jobs table is missing, so background jobs do not run, and the "+
+				"values of deleted schema attributes stay on the profiles. Create it from the dbscripts of this "+
+				"release.", log.Error(err))
 			availability.warned = true
 		}
 		return false

@@ -32,6 +32,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
 // Batch is what one step of a purge read: the profile IDs it went through, in order, and how many of them it
@@ -61,17 +62,21 @@ func PurgeBatch(ctx context.Context, task Task, orgID string, names []string, af
 }
 
 // ErrTaskStopped says the task was cancelled, or lost the attributes being purged, while a batch ran.
-var ErrTaskStopped = errors.New("the purge task was cancelled")
+var ErrTaskStopped = errors.New("the attribute purge was cancelled")
 
-// liveNames locks the task in the transaction of ctx and returns the attributes of names it still purges. It
-// returns ErrTaskStopped when none is left.
-func liveNames(ctx context.Context, taskID string, names []string) ([]string, error) {
-	task, err := lock(ctx, taskID)
+// liveNames locks the job of the purge in the transaction of ctx and returns the attributes of names it still
+// purges. It returns ErrTaskStopped when none is left.
+func liveNames(ctx context.Context, jobID string, names []string) ([]string, error) {
+	job, err := jobs.Lock(ctx, jobID)
 	if err != nil {
 		return nil, err
 	}
-	if task == nil {
+	if job == nil {
 		return nil, ErrTaskStopped
+	}
+	task, err := TaskOf(*job)
+	if err != nil {
+		return nil, err
 	}
 	live := make([]string, 0, len(names))
 	for _, name := range names {
@@ -122,7 +127,7 @@ func purgeProfile(ctx context.Context, task Task, orgID, profileID string, names
 		if err := lockReference(txCtx, orgID, profileID); err != nil {
 			return err
 		}
-		live, err := liveNames(txCtx, task.TaskID, names)
+		live, err := liveNames(txCtx, task.JobID, names)
 		if err != nil {
 			return err
 		}
@@ -210,7 +215,7 @@ func purgeAppDatum(ctx context.Context, task Task, orgID, profileID string, name
 		if err := lockReference(txCtx, orgID, profileID); err != nil {
 			return err
 		}
-		live, err := liveNames(txCtx, task.TaskID, names)
+		live, err := liveNames(txCtx, task.JobID, names)
 		if err != nil {
 			return err
 		}

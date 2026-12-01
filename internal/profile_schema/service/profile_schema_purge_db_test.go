@@ -29,6 +29,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	psstr "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
 func (e *schemaEnv) pendingPurges(t *testing.T) []purge.Task {
@@ -105,10 +106,10 @@ func TestTheIdentityAttributesTheIdentityServerStopsReportingArePurged(t *testin
 // creating again and the schema sync work as before the purge, and the values stay.
 func TestWithoutTheTaskTableSchemaChangesWorkAsBefore(t *testing.T) {
 	env := newSchemaEnv(t)
-	_, err := env.db.Exec(`DROP TABLE attribute_purge_tasks`)
+	_, err := env.db.Exec(`DROP TABLE background_jobs`)
 	require.NoError(t, err)
-	purge.ResetAvailabilityForTest()
-	t.Cleanup(purge.ResetAvailabilityForTest)
+	jobs.ResetAvailabilityForTest()
+	t.Cleanup(jobs.ResetAvailabilityForTest)
 
 	stored := env.add(t, constants.Traits, trait("traits.tier"))
 	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))

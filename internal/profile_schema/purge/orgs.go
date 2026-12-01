@@ -21,7 +21,6 @@ package purge
 import (
 	"context"
 	"slices"
-	"sync"
 
 	orgStore "github.com/wso2/identity-customer-data-service/internal/organization/store"
 )
@@ -58,27 +57,4 @@ func OrgsOf(ctx context.Context, task Task) ([]string, error) {
 	// collation of the database.
 	slices.Sort(ids)
 	return ids, nil
-}
-
-var waker struct {
-	mu   sync.Mutex
-	wake func()
-}
-
-// SetWaker sets what Wake calls. The worker sets it when it starts.
-func SetWaker(wake func()) {
-	waker.mu.Lock()
-	defer waker.mu.Unlock()
-	waker.wake = wake
-}
-
-// Wake tells the worker of this node that a task was recorded or cancelled, so that it loads the pending purges
-// and starts at once rather than at its next check.
-func Wake() {
-	waker.mu.Lock()
-	wake := waker.wake
-	waker.mu.Unlock()
-	if wake != nil {
-		wake()
-	}
 }

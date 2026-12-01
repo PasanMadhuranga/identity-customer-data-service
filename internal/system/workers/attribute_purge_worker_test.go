@@ -35,6 +35,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
 // purgeProfile stores a profile of an organization with traits, and the reference row a write locks.
@@ -61,7 +62,7 @@ func traitsOf(t *testing.T, db *sql.DB, profileID string) map[string]interface{}
 func pendingTasks(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var count int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM attribute_purge_tasks`).Scan(&count))
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM background_jobs`).Scan(&count))
 	return count
 }
 
@@ -94,14 +95,14 @@ func TestPurgeRemovesTheValuesOfDeletedAttributesFromEveryOrganizationOfTheTree(
 		('p1', 'app-2', '{"app_specific_data":{"theme":"light"}}')`)
 	require.NoError(t, err)
 
-	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "",
+	_, err = purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "",
 		[]string{"traits.tier", "traits.address.zip"})
 	require.NoError(t, err)
-	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.ApplicationData, "app-1",
+	_, err = purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.ApplicationData, "app-1",
 		[]string{"application_data.theme"})
 	require.NoError(t, err)
 
-	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+	jobs.RunOnce(ctx)
 
 	assert.Equal(t, map[string]interface{}{"city": "Kandy", "address": map[string]interface{}{"line": "a"}},
 		traitsOf(t, db, "p1"))
@@ -132,14 +133,14 @@ func TestPurgeResumesFromItsCursor(t *testing.T) {
 	ctx := context.Background()
 	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold"}`)
 	purgeProfile(t, db, tenantOrg.ID, "p2", `{"tier":"gold"}`)
-	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE attribute_purge_tasks SET cursor_org_id = ?, cursor_profile_id = 'p1',
-		lease_owner = 'node-gone', lease_until = ? WHERE task_id = ?`, tenantOrg.ID,
-		time.Now().UTC().Add(-time.Minute), task.TaskID)
+	_, err = db.Exec(`UPDATE background_jobs SET progress = ?, run_generation = 1, lease_owner = 'node-gone',
+		lease_until = ? WHERE job_id = ?`, purge.Progress{OrgID: tenantOrg.ID, ProfileID: "p1"}.Encode(),
+		time.Now().UTC().Add(-time.Minute), task.JobID)
 	require.NoError(t, err)
 
-	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+	jobs.RunOnce(ctx)
 
 	assert.Equal(t, map[string]interface{}{"tier": "gold"}, traitsOf(t, db, "p1"), "before the cursor")
 	assert.Empty(t, traitsOf(t, db, "p2"))
@@ -151,12 +152,12 @@ func TestPurgeLeavesATaskAnotherNodeHolds(t *testing.T) {
 	db := candidateWorkerDB(t)
 	ctx := context.Background()
 	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold"}`)
-	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
-	_, err = purge.Claim(ctx, task.TaskID, "node-2", time.Now().UTC(), time.Minute)
+	_, err = jobs.Claim(ctx, task.JobID, "node-2", time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
 
-	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+	jobs.RunOnce(ctx)
 
 	assert.Equal(t, map[string]interface{}{"tier": "gold"}, traitsOf(t, db, "p1"))
 	assert.Equal(t, 1, pendingTasks(t, db))
@@ -168,16 +169,16 @@ func TestAWakeStartsThePurgeOfTheRunningWorker(t *testing.T) {
 	db := candidateWorkerDB(t)
 	ctx := context.Background()
 	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold","city":"Kandy"}`)
-	StartAttributePurgeWorker()
+	StartBackgroundJobWorker()
 	t.Cleanup(func() {
 		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		require.NoError(t, StopAttributePurgeWorker(stopCtx))
+		require.NoError(t, StopBackgroundJobWorker(stopCtx))
 	})
 
-	_, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	_, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
-	purge.Wake()
+	jobs.Wake()
 
 	require.Eventually(t, func() bool { return pendingTasks(t, db) == 0 }, 5*time.Second, 20*time.Millisecond)
 	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
@@ -201,15 +202,15 @@ func TestTwoNodesPurgingTheSameTaskAtOnce(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, tx.Commit())
-	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	_, err = purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
 
 	var nodes sync.WaitGroup
-	for _, owner := range []string{"node-1", "node-2"} {
+	for range 2 {
 		nodes.Add(1)
 		go func() {
 			defer nodes.Done()
-			(&attributePurgeRunner{owner: owner}).run(ctx)
+			jobs.RunOnce(ctx)
 		}()
 	}
 	nodes.Wait()
@@ -255,7 +256,7 @@ func TestABatchStopsAtTheNextProfileOnceTheTaskIsCancelled(t *testing.T) {
 	db := candidateWorkerDB(t)
 	ctx := context.Background()
 	identityProfiles(t, db, 3)
-	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
+	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
 		[]string{"identity_attributes.phone", "identity_attributes.email"})
 	require.NoError(t, err)
 	names := task.AttributeNames
@@ -283,14 +284,14 @@ func TestNoProfileLosesItsValueAfterTheCancelCommits(t *testing.T) {
 	db := candidateWorkerDB(t)
 	ctx := context.Background()
 	identityProfiles(t, db, 3*attributePurgeBatchSize)
-	_, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
+	_, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
 		[]string{"identity_attributes.phone"})
 	require.NoError(t, err)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+		jobs.RunOnce(ctx)
 	}()
 	require.Eventually(t, func() bool {
 		return profilesHolding(t, db, "phone") < 3*attributePurgeBatchSize
@@ -328,10 +329,10 @@ func TestThePurgeDoesNotTrustAStaleSchemaCache(t *testing.T) {
 	// Another node deletes the attribute and records the purge; the cache of this node does not hear of it.
 	_, err = db.Exec(`DELETE FROM profile_schema WHERE attribute_name = 'traits.tier'`)
 	require.NoError(t, err)
-	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	_, err = purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
 
-	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+	jobs.RunOnce(ctx)
 
 	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
 }

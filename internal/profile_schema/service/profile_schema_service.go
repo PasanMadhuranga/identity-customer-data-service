@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
@@ -792,12 +793,12 @@ func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID st
 }
 
 // deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no
-// deleted attribute leaves its values behind, then wakes the purge worker. Deleting an attribute does not remove
-// its values from the profiles; the worker does, in the background. Without the task table, as on a database
-// upgraded without it, the attributes are deleted as before and their values stay.
+// deleted attribute leaves its values behind, then wakes the background job runner. Deleting an attribute does
+// not remove its values from the profiles; the purge job does. Without the job table, as on a database created
+// before it, the attributes are deleted as before and their values stay.
 func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
 	deleteAttrs func(ctx context.Context) error) error {
-	if !purge.Available(ctx) {
+	if !jobs.Available(ctx) {
 		return deleteAttrs(ctx)
 	}
 	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
@@ -816,7 +817,7 @@ func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSche
 			return err
 		}
 		for key, names := range groups {
-			if _, err := purge.CreateTask(txCtx, orgID, primaryOrgID, key.scope, key.applicationIdentifier,
+			if _, err := purge.Record(txCtx, orgID, primaryOrgID, key.scope, key.applicationIdentifier,
 				names); err != nil {
 				return errors2.NewServerError(errors2.ErrorMessage{
 					Code:        errors2.DeleteProfileSchema.Code,
@@ -834,7 +835,7 @@ func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSche
 		return err
 	}
 	if len(groups) > 0 {
-		purge.Wake()
+		jobs.Wake()
 	}
 	return nil
 }
@@ -842,7 +843,7 @@ func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSche
 // checkPendingPurge refuses an attribute name whose values, from an attribute of that name deleted earlier, are
 // still being removed. The new attribute would otherwise take up the old values.
 func checkPendingPurge(ctx context.Context, orgID, attributeName, applicationIdentifier string) error {
-	if !purge.Available(ctx) {
+	if !jobs.Available(ctx) {
 		return nil
 	}
 	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)

@@ -19,9 +19,9 @@
 // Package purge removes the values of deleted profile schema attributes from the profiles.
 //
 // Deleting an attribute removes only its schema row. Its values stay on every profile that holds one, so the
-// delete records a task, and a worker removes the values in the background, a batch of profiles at a time. Until
-// the task is done, the values are hidden from reads, and an attribute of the same name cannot be created, so
-// that the old values never come back under a new attribute.
+// delete records an attribute purge, a background job (internal/system/jobs), and the job removes the values, a
+// batch of profiles at a time. Until the job is done, the values are hidden from reads, and an attribute of the
+// same name cannot be created, so that the old values never come back under a new attribute.
 package purge
 
 import (
@@ -29,74 +29,106 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"time"
 
-	"github.com/google/uuid"
-
-	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
-	dbModel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
-	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
-	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
-// Task is a purge that has not finished: the attributes of one scope, and of one application for application
-// data, whose values are removed from the profiles of every organization under the primary organization.
+// JobType is the background job type of an attribute purge.
+const JobType = "attribute_purge"
+
+// Task is an attribute purge: the attributes of one scope, and of one application for application data, whose
+// values are removed from the profiles of every organization under the primary organization.
 type Task struct {
-	TaskID                string
-	OrgID                 string
-	PrimaryOrgID          string
-	Scope                 string
+	JobID        string
+	OrgID        string
+	PrimaryOrgID string
+	Scope        string
+	// ApplicationIdentifier is the application of application data, and empty for another scope.
 	ApplicationIdentifier string
 	// AttributeNames are full attribute names, such as "traits.tier".
 	AttributeNames []string
-	// CursorOrgID and CursorProfileID are the last profile the purge finished.
-	CursorOrgID     string
-	CursorProfileID string
-	LeaseOwner      string
-	LeaseUntil      time.Time
-	CreatedAt       time.Time
 }
 
-// leased reports whether another node holds the lease of the task at now.
-func (t Task) leased(owner string, now time.Time) bool {
-	return t.LeaseOwner != "" && t.LeaseOwner != owner && t.LeaseUntil.After(now)
+// payload is what the job of a purge stores.
+type payload struct {
+	Scope                 string   `json:"scope"`
+	ApplicationIdentifier string   `json:"application_identifier,omitempty"`
+	AttributeNames        []string `json:"attribute_names"`
 }
 
-// CreateTask records the attributes of a scope whose values are to be removed. It runs in the transaction of ctx
-// when there is one, so that the task is recorded with the delete that needs it.
-func CreateTask(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifier string,
-	names []string) (Task, error) {
-	task := Task{
-		TaskID:                uuid.New().String(),
-		OrgID:                 orgID,
-		PrimaryOrgID:          primaryOrgID,
-		Scope:                 scope,
-		ApplicationIdentifier: applicationIdentifier,
-		AttributeNames:        names,
-		CreatedAt:             time.Now().UTC(),
+// Progress is how far a purge got: the last profile it finished, in the organization it was in.
+type Progress struct {
+	OrgID     string `json:"org_id"`
+	ProfileID string `json:"profile_id"`
+}
+
+// TaskOf reads the purge of a job.
+func TaskOf(job jobs.Job) (Task, error) {
+	var p payload
+	if err := json.Unmarshal([]byte(job.Payload), &p); err != nil {
+		return Task{}, fmt.Errorf("read the attribute purge of job %s: %w", job.JobID, err)
 	}
+	return Task{JobID: job.JobID, OrgID: job.OrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: p.Scope,
+		ApplicationIdentifier: p.ApplicationIdentifier, AttributeNames: p.AttributeNames}, nil
+}
+
+// ProgressOf reads the progress of a job. A run that has not started has none.
+func ProgressOf(job jobs.Job) (Progress, error) {
+	var progress Progress
+	if job.Progress == "" {
+		return progress, nil
+	}
+	if err := json.Unmarshal([]byte(job.Progress), &progress); err != nil {
+		return progress, fmt.Errorf("read the progress of job %s: %w", job.JobID, err)
+	}
+	return progress, nil
+}
+
+// Encode writes the progress of a purge as its job stores it.
+func (p Progress) Encode() string {
+	encoded, _ := json.Marshal(p)
+	return string(encoded)
+}
+
+func encodePayload(task Task) string {
+	encoded, _ := json.Marshal(payload{Scope: task.Scope, ApplicationIdentifier: task.ApplicationIdentifier,
+		AttributeNames: task.AttributeNames})
+	return string(encoded)
+}
+
+// Record records the purge of the values of the attributes of a scope. It runs in the transaction of ctx when
+// there is one, so that the purge is recorded with the delete that needs it. A purge never merges into another:
+// each delete has its own.
+func Record(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifier string,
+	names []string) (Task, error) {
+	task := Task{OrgID: orgID, PrimaryOrgID: primaryOrgID, Scope: scope,
+		ApplicationIdentifier: applicationIdentifier, AttributeNames: names}
 	if len(names) == 0 {
 		return task, nil
 	}
-	namesJSON, err := json.Marshal(names)
+	job, err := jobs.Enqueue(ctx, JobType, "", orgID, primaryOrgID, encodePayload(task))
 	if err != nil {
-		return task, fmt.Errorf("encode the attributes of a purge task: %w", err)
+		return task, err
 	}
-	if err := exec(ctx, scripts.InsertAttributePurgeTask, task.TaskID, orgID, primaryOrgID, scope,
-		applicationIdentifier, string(namesJSON), task.CreatedAt); err != nil {
-		return task, fmt.Errorf("record the purge of %v in organization %s: %w", names, orgID, err)
-	}
+	task.JobID = job.JobID
 	return task, nil
 }
 
-// TasksOfPrimaryOrg returns the tasks of every organization under a primary organization.
+// TasksOfPrimaryOrg returns the purges of every organization under a primary organization, pending or failed.
 func TasksOfPrimaryOrg(ctx context.Context, primaryOrgID string) ([]Task, error) {
-	return query(ctx, scripts.GetAttributePurgeTasksOfPrimaryOrg, primaryOrgID)
-}
-
-// AllTasks returns every task.
-func AllTasks(ctx context.Context) ([]Task, error) {
-	return query(ctx, scripts.GetAttributePurgeTasks)
+	list, err := jobs.OfTree(ctx, primaryOrgID, JobType)
+	if err != nil {
+		return nil, err
+	}
+	tasks := make([]Task, 0, len(list))
+	for _, job := range list {
+		task, err := TaskOf(job)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
 }
 
 // IsPending reports whether a purge of the attribute is pending under the primary organization. An attribute of
@@ -115,8 +147,9 @@ func IsPending(ctx context.Context, primaryOrgID, scope, applicationIdentifier, 
 	return false, nil
 }
 
-// Cancel removes attributes from the pending tasks of a scope, so that their values are kept. It is for the
-// identity attributes the identity server reports again: it owns their values and sends them anew.
+// Cancel removes attributes from the pending purges of a scope, so that their values are kept. It is for the
+// identity attributes the identity server reports again: it owns their values and sends them anew. A purge that
+// is running stops at its next profile.
 func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) error {
 	if len(names) == 0 {
 		return nil
@@ -136,113 +169,14 @@ func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) err
 		case len(kept) == len(task.AttributeNames):
 			continue
 		case len(kept) == 0:
-			err = exec(ctx, scripts.DeleteAttributePurgeTask, task.TaskID)
+			err = jobs.Delete(ctx, task.JobID)
 		default:
-			namesJSON, _ := json.Marshal(kept)
-			err = exec(ctx, scripts.UpdateAttributePurgeTaskNames, string(namesJSON), task.TaskID)
+			task.AttributeNames = kept
+			err = jobs.UpdatePayload(ctx, task.JobID, encodePayload(task))
 		}
 		if err != nil {
-			return fmt.Errorf("cancel the purge of %v in task %s: %w", names, task.TaskID, err)
+			return fmt.Errorf("cancel the purge of %v in job %s: %w", names, task.JobID, err)
 		}
 	}
 	return nil
-}
-
-// Claim takes the lease of a task for owner until now + lease, and returns the task. It returns nil when the task
-// is done or another node holds its lease.
-func Claim(ctx context.Context, taskID, owner string, now time.Time, lease time.Duration) (*Task, error) {
-	var claimed *Task
-	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
-		task, err := lock(txCtx, taskID)
-		if err != nil || task == nil || task.leased(owner, now) {
-			return err
-		}
-		task.LeaseOwner, task.LeaseUntil = owner, now.Add(lease)
-		if err := saveProgress(txCtx, *task); err != nil {
-			return err
-		}
-		claimed = task
-		return nil
-	})
-	return claimed, err
-}
-
-// SaveProgress stores the cursor of a task and renews its lease. It returns the task as stored, whose attributes
-// can have changed when some were cancelled. It returns nil when the task is gone, because it was cancelled, or
-// when another node took it over; the caller then stops.
-func SaveProgress(ctx context.Context, task Task, now time.Time, lease time.Duration) (*Task, error) {
-	var kept *Task
-	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
-		stored, err := lock(txCtx, task.TaskID)
-		if err != nil || stored == nil || stored.LeaseOwner != task.LeaseOwner {
-			return err
-		}
-		stored.CursorOrgID, stored.CursorProfileID = task.CursorOrgID, task.CursorProfileID
-		stored.LeaseUntil = now.Add(lease)
-		if err := saveProgress(txCtx, *stored); err != nil {
-			return err
-		}
-		kept = stored
-		return nil
-	})
-	return kept, err
-}
-
-// Finish removes a task that is done, unless another node took it over.
-func Finish(ctx context.Context, task Task) error {
-	return profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
-		stored, err := lock(txCtx, task.TaskID)
-		if err != nil || stored == nil || stored.LeaseOwner != task.LeaseOwner {
-			return err
-		}
-		return exec(txCtx, scripts.DeleteAttributePurgeTask, task.TaskID)
-	})
-}
-
-func lock(ctx context.Context, taskID string) (*Task, error) {
-	tasks, err := query(ctx, scripts.LockAttributePurgeTask, taskID)
-	if err != nil || len(tasks) == 0 {
-		return nil, err
-	}
-	return &tasks[0], nil
-}
-
-func saveProgress(ctx context.Context, task Task) error {
-	return exec(ctx, scripts.UpdateAttributePurgeTaskProgress, task.LeaseOwner, task.LeaseUntil,
-		nullable(task.CursorOrgID), nullable(task.CursorProfileID), task.TaskID)
-}
-
-// nullable stores an empty cursor as NULL, which Oracle does for an empty string anyway.
-func nullable(value string) interface{} {
-	if value == "" {
-		return nil
-	}
-	return value
-}
-
-func query(ctx context.Context, statement dbModel.DBQuery, args ...interface{}) ([]Task, error) {
-	results, err := run(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	tasks := make([]Task, 0, len(results))
-	for _, row := range results {
-		task := Task{
-			TaskID:                rows.String(row, "task_id"),
-			OrgID:                 rows.String(row, "org_id"),
-			PrimaryOrgID:          rows.String(row, "primary_org_id"),
-			Scope:                 rows.String(row, "scope"),
-			ApplicationIdentifier: rows.String(row, "application_identifier"),
-			CursorOrgID:           rows.String(row, "cursor_org_id"),
-			CursorProfileID:       rows.String(row, "cursor_profile_id"),
-			LeaseOwner:            rows.String(row, "lease_owner"),
-			LeaseUntil:            rows.Time(row, "lease_until"),
-			CreatedAt:             rows.Time(row, "created_at"),
-		}
-		if err := json.Unmarshal([]byte(rows.String(row, "attribute_names")), &task.AttributeNames); err != nil {
-			return nil, fmt.Errorf("read the attributes of purge task %s: %w", task.TaskID, err)
-		}
-		tasks = append(tasks, task)
-	}
-	return tasks, nil
 }

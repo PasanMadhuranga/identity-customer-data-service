@@ -37,6 +37,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
 	"github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
@@ -670,11 +671,11 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 	}
 	defer func() { _ = dbClient.Close() }()
 
-	// A removed identity attribute leaves its values on the profiles; the purge worker removes them. It covers the
-	// organizations under the primary organization, which inherit the identity attributes. Without the task
-	// table, the sync works as before and the values stay. The check runs before the transaction, since a failed
-	// statement aborts a PostgreSQL transaction.
-	recordPurge := purge.Available(ctx)
+	// A removed identity attribute leaves its values on the profiles; an attribute purge job removes them. It
+	// covers the organizations under the primary organization, which inherit the identity attributes. Without the
+	// job table, the sync works as before and the values stay. The check runs before the transaction, since a
+	// failed statement aborts a PostgreSQL transaction.
+	recordPurge := jobs.Available(ctx)
 	primaryOrgID := orgID
 	if recordPurge {
 		if primaryOrgID, err = purge.PrimaryOrgID(ctx, orgID); err != nil {
@@ -797,7 +798,7 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			Description: errorMsg,
 		}, err)
 	}
-	purge.Wake()
+	jobs.Wake()
 	return nil
 }
 
@@ -815,7 +816,7 @@ func recordIdentityAttributePurge(ctx context.Context, dbClient client.DBClientI
 	for _, row := range results {
 		stale = append(stale, rows.String(row, "attribute_name"))
 	}
-	if _, err := purge.CreateTask(ctx, orgID, primaryOrgID, constants.IdentityAttributes, "", stale); err != nil {
+	if _, err := purge.Record(ctx, orgID, primaryOrgID, constants.IdentityAttributes, "", stale); err != nil {
 		return err
 	}
 	return purge.Cancel(ctx, primaryOrgID, constants.IdentityAttributes, reported)

@@ -65,7 +65,7 @@ func Test_DeletedAttributeValuesArePurged(t *testing.T) {
 		[]schemaModel.ProfileSchemaAttribute{trait("tier")}, constants.Traits, org.ID)
 	require.Error(t, err, "the name is held until the purge is done")
 
-	workers.RunAttributePurgesOnce(ctx)
+	workers.RunBackgroundJobsOnce(ctx)
 
 	for _, id := range ids {
 		profile, err := profileSvc.GetProfile(ctx, id, org.ID)

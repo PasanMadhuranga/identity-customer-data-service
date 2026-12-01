@@ -314,5 +314,5 @@ LEFT JOIN profile_reference r
 		WHERE org_id = $1 AND ($2 IS NULL OR profile_id > $2)
 		ORDER BY profile_id
 		FETCH FIRST $3 ROWS ONLY`,
-	"CDS-APG-15": `SELECT COUNT(*) AS present FROM user_tables WHERE table_name = 'ATTRIBUTE_PURGE_TASKS'`,
+	"CDS-JOB-12": `SELECT COUNT(*) AS present FROM user_tables WHERE table_name = 'BACKGROUND_JOBS'`,
 }

@@ -283,14 +283,15 @@ var mssqlStatements = map[string]string{
 
 	"CDS-SVC-03": `SELECT TOP (1) org_id FROM org_service_credentials`,
 
-	"CDS-APG-04": `SELECT ` + attributePurgeTaskColumns + ` FROM attribute_purge_tasks WITH (UPDLOCK, ROWLOCK)
-		WHERE task_id = $1`,
 	"CDS-APG-08": `SELECT TOP ($3) profile_id, traits, identity_attributes FROM profiles
 		WHERE org_id = $1 AND profile_id > $2
 		ORDER BY profile_id`,
 	"CDS-APG-16": `SELECT TOP ($3) profile_id FROM profiles
 		WHERE org_id = $1 AND profile_id > $2
 		ORDER BY profile_id`,
-	"CDS-APG-15": `SELECT CASE WHEN OBJECT_ID(N'dbo.attribute_purge_tasks', N'U') IS NULL THEN 0 ELSE 1 END
-		AS present`,
+	"CDS-JOB-02": `SELECT ` + backgroundJobColumns + ` FROM background_jobs WITH (UPDLOCK, ROWLOCK)
+		WHERE job_type = $1 AND job_key = $2`,
+	"CDS-JOB-06": `SELECT ` + backgroundJobColumns + ` FROM background_jobs WITH (UPDLOCK, ROWLOCK)
+		WHERE job_id = $1`,
+	"CDS-JOB-12": `SELECT CASE WHEN OBJECT_ID(N'dbo.background_jobs', N'U') IS NULL THEN 0 ELSE 1 END AS present`,
 }

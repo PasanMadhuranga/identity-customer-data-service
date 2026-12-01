@@ -898,43 +898,76 @@ var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
 				 WHERE org_id = $1 AND ($2 IN (profile_id_1, profile_id_2))
 				   AND profile_id_1 != $3 AND profile_id_2 != $3`)
 
-// The statements of the attribute purge: the tasks that record the values of deleted schema attributes still
-// stored on profiles, and the walk that removes them.
+// The statements of the background jobs: durable work, such as the purge of the values of deleted schema
+// attributes, that one node at a time runs under a lease, with its progress stored.
 
-const attributePurgeTaskColumns = `task_id, org_id, primary_org_id, scope, application_identifier, attribute_names,
-	cursor_org_id, cursor_profile_id, lease_owner, lease_until, created_at`
+const backgroundJobColumns = `job_id, job_type, job_key, org_id, primary_org_id, status, payload, progress,
+	generation, run_generation, attempts, last_error, not_before, lease_owner, lease_until, created_at, updated_at`
 
-// InsertAttributePurgeTask records the attributes of a scope whose values are to be removed.
-var InsertAttributePurgeTask = newQuery("CDS-APG-01",
-	`INSERT INTO attribute_purge_tasks (task_id, org_id, primary_org_id, scope, application_identifier,
-	attribute_names, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`)
+// InsertBackgroundJob records a new pending job.
+var InsertBackgroundJob = newQuery("CDS-JOB-01",
+	`INSERT INTO background_jobs (job_id, job_type, job_key, org_id, primary_org_id, status, payload, generation,
+	attempts, not_before, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'pending', $6, 1, 0, $7, $7, $7)`)
 
-// GetAttributePurgeTasksOfPrimaryOrg returns the tasks of every organization under a primary organization.
-var GetAttributePurgeTasksOfPrimaryOrg = newQuery("CDS-APG-02",
-	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE primary_org_id = $1 ORDER BY created_at`)
+// LockBackgroundJobByKey locks the job of a type and key until the transaction ends, so that a request for the
+// same work merges into it. The inbuilt database takes its write lock when the transaction begins.
+var LockBackgroundJobByKey = newQuery("CDS-JOB-02",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2 FOR UPDATE`,
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2`)
 
-// GetAttributePurgeTasks returns every task. The table holds a row only while a purge is pending, so it is small.
-var GetAttributePurgeTasks = newQuery("CDS-APG-03",
-	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks ORDER BY created_at`)
+// MergeBackgroundJob merges a request into a job: it takes the new payload, and the next generation, so that a
+// run that started before it runs again.
+var MergeBackgroundJob = newQuery("CDS-JOB-03",
+	`UPDATE background_jobs SET payload = $1, generation = generation + 1, status = 'pending', attempts = 0,
+	last_error = NULL, not_before = $2, updated_at = $2 WHERE job_id = $3`)
 
-// LockAttributePurgeTask locks a task until the transaction ends, so that one node at a time takes or renews
-// its lease. The inbuilt database takes its write lock when the transaction begins, so it needs no row lock.
-var LockAttributePurgeTask = newQuery("CDS-APG-04",
-	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE task_id = $1 FOR UPDATE`,
-	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE task_id = $1`)
+// GetBackgroundJobs returns every job. A job is removed when it is done, so the table is small.
+var GetBackgroundJobs = newQuery("CDS-JOB-04",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY created_at`)
 
-// UpdateAttributePurgeTaskProgress sets the lease and the cursor of a task.
-var UpdateAttributePurgeTaskProgress = newQuery("CDS-APG-05",
-	`UPDATE attribute_purge_tasks SET lease_owner = $1, lease_until = $2, cursor_org_id = $3,
-	cursor_profile_id = $4 WHERE task_id = $5`)
+// GetBackgroundJobsOfTree returns the jobs of a type for the organizations under a primary organization.
+var GetBackgroundJobsOfTree = newQuery("CDS-JOB-05",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE primary_org_id = $1 AND job_type = $2
+	ORDER BY created_at`)
 
-// DeleteAttributePurgeTask removes a task that is done or cancelled.
-var DeleteAttributePurgeTask = newQuery("CDS-APG-06",
-	`DELETE FROM attribute_purge_tasks WHERE task_id = $1`)
+// LockBackgroundJob locks a job until the transaction ends.
+var LockBackgroundJob = newQuery("CDS-JOB-06",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1 FOR UPDATE`,
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1`)
 
-// UpdateAttributePurgeTaskNames sets the attributes of a task, when some of them are cancelled.
-var UpdateAttributePurgeTaskNames = newQuery("CDS-APG-07",
-	`UPDATE attribute_purge_tasks SET attribute_names = $1 WHERE task_id = $2`)
+// UpdateBackgroundJobRun sets the lease, the progress and the generation of the run of a job.
+var UpdateBackgroundJobRun = newQuery("CDS-JOB-07",
+	`UPDATE background_jobs SET lease_owner = $1, lease_until = $2, progress = $3, run_generation = $4,
+	updated_at = $5 WHERE job_id = $6`)
+
+// UpdateBackgroundJobPayload sets the payload of a job, as when part of its work is cancelled.
+var UpdateBackgroundJobPayload = newQuery("CDS-JOB-08",
+	`UPDATE background_jobs SET payload = $1, updated_at = $2 WHERE job_id = $3`)
+
+// FailBackgroundJob records a failed run: the job is tried again after not_before, from its progress, or stops as
+// failed. The generation of the run is kept, so a request merged before the failure still makes it run again.
+var FailBackgroundJob = newQuery("CDS-JOB-09",
+	`UPDATE background_jobs SET status = $1, attempts = $2, last_error = $3, not_before = $4, lease_owner = NULL,
+	lease_until = NULL, updated_at = $5 WHERE job_id = $6`)
+
+// RestartBackgroundJob makes a job run again from the beginning, when a request merged into it during a run.
+var RestartBackgroundJob = newQuery("CDS-JOB-10",
+	`UPDATE background_jobs SET progress = NULL, run_generation = NULL, lease_owner = NULL, lease_until = NULL,
+	updated_at = $1 WHERE job_id = $2`)
+
+// DeleteBackgroundJob removes a job that is done or cancelled.
+var DeleteBackgroundJob = newQuery("CDS-JOB-11",
+	`DELETE FROM background_jobs WHERE job_id = $1`)
+
+// ProbeBackgroundJobs reports, in present, whether the job table exists, as a database created before the table
+// was added does not. It asks the catalog rather than the table, so a missing table is not logged as an error by
+// the database.
+var ProbeBackgroundJobs = newQuery("CDS-JOB-12",
+	`SELECT to_regclass('background_jobs') IS NOT NULL AS present`,
+	`SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = 'background_jobs'`)
+
+// The statements of the attribute purge, a background job that removes the values of deleted schema attributes
+// from the profiles.
 
 // ListProfilesForAttributePurge returns up to $3 profiles of org $1 after profile $2, in profile ID order. Merged
 // profiles are included: their rows hold values too.
@@ -980,10 +1013,3 @@ var UpdateApplicationDataForPurge = newQuery("CDS-APG-13",
 var GetStaleIdentityClaimNames = newQuery("CDS-APG-14",
 	`SELECT attribute_name FROM profile_schema WHERE org_id = $1 AND scope = 'identity_attributes'
 	AND attribute_id NOT IN (%s)`)
-
-// ProbeAttributePurgeTasks reports, in present, whether the task table exists, as a database created before the
-// table was added does not. It asks the catalog rather than the table, so a missing table is not logged as an
-// error by the database.
-var ProbeAttributePurgeTasks = newQuery("CDS-APG-15",
-	`SELECT to_regclass('attribute_purge_tasks') IS NOT NULL AS present`,
-	`SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = 'attribute_purge_tasks'`)

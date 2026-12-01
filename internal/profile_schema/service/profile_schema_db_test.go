@@ -341,7 +341,7 @@ func TestDeleteAttributesByScopeAndWholeSchema(t *testing.T) {
 // finishPurges removes the pending purges, as the purge worker does once it has removed the values.
 func (e *schemaEnv) finishPurges(t *testing.T) {
 	t.Helper()
-	_, err := e.db.Exec(`DELETE FROM attribute_purge_tasks`)
+	_, err := e.db.Exec(`DELETE FROM background_jobs`)
 	require.NoError(t, err)
 }
 

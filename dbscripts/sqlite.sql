@@ -325,19 +325,27 @@ CREATE INDEX IF NOT EXISTS idx_rejection_pairs_org_id_p1 ON rejection_pairs (org
 CREATE INDEX IF NOT EXISTS idx_rejection_pairs_org_id_p2 ON rejection_pairs (org_id, profile_id_2);
 
 
--- Values of deleted schema attributes still stored on profiles, removed by the purge worker.
-CREATE TABLE IF NOT EXISTS attribute_purge_tasks
+-- Durable background jobs, such as the purge of the values of deleted schema attributes. One runner on every
+-- node claims them under a lease, stores their progress, and retries them after a failure.
+CREATE TABLE IF NOT EXISTS background_jobs
 (
-    task_id                VARCHAR(36)  PRIMARY KEY,
-    org_id                 VARCHAR(255) NOT NULL,
-    primary_org_id         VARCHAR(255) NOT NULL,
-    scope                  VARCHAR(50)  NOT NULL,
-    application_identifier VARCHAR(255),
-    attribute_names        TEXT         NOT NULL,
-    cursor_org_id          VARCHAR(255),
-    cursor_profile_id      VARCHAR(36),
-    lease_owner            VARCHAR(255),
-    lease_until            TIMESTAMP,
-    created_at             TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP
+    job_id          VARCHAR(36) NOT NULL PRIMARY KEY,
+    job_type        VARCHAR(64) NOT NULL,
+    job_key         VARCHAR(512) NOT NULL,
+    org_id          VARCHAR(255) NOT NULL,
+    primary_org_id  VARCHAR(255) NOT NULL,
+    status          VARCHAR(16) NOT NULL DEFAULT 'pending',
+    payload         TEXT,
+    progress        TEXT,
+    generation      INTEGER NOT NULL DEFAULT 1,
+    run_generation  INTEGER,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      VARCHAR(1024),
+    not_before      TIMESTAMP NOT NULL,
+    lease_owner     VARCHAR(255),
+    lease_until     TIMESTAMP,
+    created_at      TIMESTAMP NOT NULL,
+    updated_at      TIMESTAMP NOT NULL,
+    CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key)
 );
-CREATE INDEX IF NOT EXISTS idx_attribute_purge_tasks_primary ON attribute_purge_tasks (primary_org_id, scope);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_tree ON background_jobs (primary_org_id, job_type);

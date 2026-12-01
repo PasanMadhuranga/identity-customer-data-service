@@ -38,7 +38,7 @@ import (
 
 // AddUnificationRule adds a new unification rule to the database
 func AddUnificationRule(ctx context.Context, rule model.UnificationRule, orgID string) error {
-	defer invalidateRulesCache()
+	defer invalidateRulesCache(ctx)
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()
@@ -82,23 +82,29 @@ func AddUnificationRule(ctx context.Context, rule model.UnificationRule, orgID s
 // times a year. The TTL is a backstop rather than the mechanism: a write on this instance
 // invalidates immediately, and the TTL bounds how long another instance can serve a stale
 // set after a rule changes elsewhere.
-var rulesCache = cache.NewCache(constants.UnificationRulesCacheTTL)
+var rulesCache = cache.Disabled[[]model.UnificationRule](unificationRulesCacheName)
+
+const unificationRulesCacheName = "unification_rules"
+
+// InitializeCache gets the rules cache from the cache manager.
+func InitializeCache(cm cache.CacheManagerInterface) {
+	rulesCache = cache.GetCache[[]model.UnificationRule](cm, unificationRulesCacheName,
+		constants.UnificationRulesCacheTTL)
+}
 
 // invalidateRulesCache drops every cached rule set. Rule writes are rare and the cache is
 // small, so clearing all of it is cheaper than threading an org handle through the write
 // paths that only carry a rule id.
-func invalidateRulesCache() {
-	rulesCache.Clear()
+func invalidateRulesCache(ctx context.Context) {
+	_ = rulesCache.Clear(context.WithoutCancel(ctx))
 }
 
 // GetUnificationRules returns the organization's unification rules and caches them per organization.
 func GetUnificationRules(ctx context.Context, orgID string) ([]model.UnificationRule, error) {
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
-	if cached, found := rulesCache.Get(orgID); found {
-		if rules, ok := cached.([]model.UnificationRule); ok {
-			return rules, nil
-		}
+	if rules, found := rulesCache.Get(ctx, cache.CacheKey{Key: orgID}); found {
+		return rules, nil
 	}
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -136,7 +142,7 @@ func GetUnificationRules(ctx context.Context, orgID string) ([]model.Unification
 		rules = append(rules, scanUnificationRule(row))
 	}
 
-	rulesCache.Set(orgID, rules)
+	_ = rulesCache.Set(ctx, cache.CacheKey{Key: orgID}, rules)
 
 	logger.Debug(fmt.Sprintf("Successfully fetched all unification rules for organization: %s", orgID))
 	return rules, nil
@@ -228,7 +234,7 @@ func GetUnificationRulesByIDs(ctx context.Context, ruleIDs []string) ([]model.Un
 func PatchUnificationRule(ctx context.Context, ruleID, orgID string, updatedRule model.UnificationRule) error {
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
-	defer invalidateRulesCache()
+	defer invalidateRulesCache(ctx)
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()
@@ -268,7 +274,7 @@ func PatchUnificationRule(ctx context.Context, ruleID, orgID string, updatedRule
 func DeleteUnificationRule(ctx context.Context, ruleID, orgID string) error {
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
-	defer invalidateRulesCache()
+	defer invalidateRulesCache(ctx)
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()

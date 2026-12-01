@@ -25,6 +25,7 @@ import (
 	"slices"
 	"time"
 
+	irStore "github.com/wso2/identity-customer-data-service/internal/identity_resolution/store"
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
@@ -172,6 +173,13 @@ func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) e
 	attrs, err := schemaService.GetEffectiveProfileSchemaAttributes(ctx, orgID)
 	if err != nil {
 		return fmt.Errorf("read the schema of organization %s: %w", orgID, err)
+	}
+	// The blocking keys of identity resolution hold the values too, by attribute name. The unification rules on
+	// a deleted attribute went with it, so no rule reads these keys any more.
+	for _, name := range undefinedNames(attrs, r.task) {
+		if err := irStore.DeleteBlockingKeysByAttribute(ctx, orgID, name); err != nil {
+			return fmt.Errorf("delete the blocking keys of %s in organization %s: %w", name, orgID, err)
+		}
 	}
 	for {
 		names := undefinedNames(attrs, r.task)

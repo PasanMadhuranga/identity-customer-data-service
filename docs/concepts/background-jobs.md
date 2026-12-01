@@ -17,7 +17,7 @@ The job types today:
 - **When a job is recorded.** The node that recorded it starts it at once. Another node can take it at its next check if the first node is busy or stops.
 - **One node at a time.** A node claims a job under a lease of 2 minutes and renews it as the job goes. Another node takes the job over only after the lease ends.
 - **Progress.** A job stores its progress as it goes, as JSON its type defines. A run that stops, by a graceful stop, a killed node or a failure, resumes from it.
-- **On stop or restart.** A graceful stop ends the running job at once. A killed node loses nothing that was stored. After the lease of the stopped node ends, any node, the restarted one included, resumes the job from its progress.
+- **On stop or restart.** A graceful stop ends the running job at once and gives up its lease, so any node, the restarted one included, resumes it from its progress at its next check. It is not counted as a failed attempt. A killed node cannot give up its lease, but loses nothing that was stored: once the lease ends, after up to 2 minutes, any node resumes the job from its progress.
 
 The runner has no settings. Its timings are fixed: a check every 30 seconds and a lease of 2 minutes.
 

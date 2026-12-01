@@ -106,6 +106,7 @@ The [background job runner](background-jobs.md#the-runner) starts the purge, hol
 
 - reads the profiles of each organization in batches of 500 in profile ID order, merged profiles included, and stores the last profile it finished after each batch;
 - rewrites only the rows that hold a value, each in a transaction of its own under the same lock a profile write takes, and keeps the profile's update time;
+- deletes the blocking keys that identity resolution keeps for the attribute in each organization, which hold the values too; the unification rules on the attribute went with it;
 - reads the attributes of its job again in each of those transactions, so that a cancel stops it at the next profile;
 - pauses 50 ms between batches, so that it never crowds out other work;
 - logs at `INFO` when it starts, every 100,000 profiles, and the number of profiles it changed.

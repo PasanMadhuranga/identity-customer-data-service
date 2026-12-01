@@ -40,6 +40,8 @@ const (
 	Check = 30 * time.Second
 	// Lease is how long a node holds a job without renewing it.
 	Lease = 2 * time.Minute
+	// releaseTimeout bounds giving up the lease of a job when the server stops.
+	releaseTimeout = 5 * time.Second
 )
 
 // SaveFunc stores the progress of a run and renews its lease. It returns the job as stored, whose payload can have
@@ -284,10 +286,20 @@ func (r *runner) runJob(ctx context.Context, handler Handler, jobID string) bool
 			return true
 		}
 		logger.Info(fmt.Sprintf("Background job %s (%s) finished in %s", job.JobID, job.JobType, elapsed))
-	case errors.Is(err, ErrLost) || ctx.Err() != nil:
-		logger.Info(fmt.Sprintf("Background job %s (%s) stopped after %s: it was cancelled, another node took it "+
-			"over, or the server is stopping. It resumes from its progress if it is still pending", job.JobID,
-			job.JobType, elapsed))
+	case errors.Is(err, ErrLost):
+		logger.Info(fmt.Sprintf("Background job %s (%s) stopped after %s: it was cancelled, or another node took "+
+			"it over", job.JobID, job.JobType, elapsed))
+	case ctx.Err() != nil:
+		// The server is stopping. The job gives up its lease, so that a node, this one once it is back, resumes it
+		// from its progress at once.
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		defer cancel()
+		if err := Release(releaseCtx, *job); err != nil {
+			logger.Debug(fmt.Sprintf("Could not release background job %s (%s). Another node resumes it once its "+
+				"lease ends", job.JobID, job.JobType), log.Error(err))
+		}
+		logger.Info(fmt.Sprintf("Background job %s (%s) stopped after %s because the server is stopping. It "+
+			"resumes from its progress", job.JobID, job.JobType, elapsed))
 	default:
 		failed, failErr := Fail(context.WithoutCancel(ctx), *job, err, time.Now().UTC())
 		if failErr != nil {

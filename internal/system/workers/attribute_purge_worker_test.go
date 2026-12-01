@@ -336,3 +336,48 @@ func TestThePurgeDoesNotTrustAStaleSchemaCache(t *testing.T) {
 
 	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
 }
+
+// TestThePurgeRemovesTheBlockingKeysOfTheDeletedAttribute covers the identity resolution index, which holds the
+// values too: the keys of the deleted attribute go, the keys of other attributes stay, and so do the keys of an
+// organization that defines its own attribute of that name.
+func TestThePurgeRemovesTheBlockingKeysOfTheDeletedAttribute(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`INSERT INTO organizations (org_id, org_handle, primary_org_id, status)
+		VALUES ('org-sub', 'sub', ?, 'ACTIVE')`, tenantOrg.ID)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO profile_schema (attribute_id, org_id, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, scope) VALUES ('attr-sub-tier', 'org-sub',
+		'traits.tier', 'tier', 'string', 'overwrite', '', 'readWrite', 'traits')`)
+	require.NoError(t, err)
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold","city":"Kandy"}`)
+	purgeProfile(t, db, "org-sub", "s1", `{"tier":"bronze"}`)
+	for _, key := range []struct{ profile, org, attribute, value string }{
+		{"p1", tenantOrg.ID, "traits.tier", "gold"},
+		{"p1", tenantOrg.ID, "traits.city", "kandy"},
+		{"s1", "org-sub", "traits.tier", "bronze"},
+	} {
+		_, err = db.Exec(`INSERT INTO blocking_keys (profile_id, attribute_name, key_value, org_id) VALUES (?, ?, ?, ?)`,
+			key.profile, key.attribute, key.value, key.org)
+		require.NoError(t, err)
+	}
+	_, err = purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+
+	jobs.RunOnce(ctx)
+
+	keys := map[string]bool{}
+	rows, err := db.Query(`SELECT org_id, attribute_name, key_value FROM blocking_keys`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var org, attribute, value string
+		require.NoError(t, rows.Scan(&org, &attribute, &value))
+		keys[org+"|"+attribute+"|"+value] = true
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[string]bool{
+		tenantOrg.ID + "|traits.city|kandy": true,
+		"org-sub|traits.tier|bronze":        true,
+	}, keys)
+}

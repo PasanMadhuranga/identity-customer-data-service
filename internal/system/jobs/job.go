@@ -233,6 +233,20 @@ func Finish(ctx context.Context, job Job) error {
 	})
 }
 
+// Release gives up the lease of a job that this node stopped running, as on a graceful stop, so that any node can
+// resume it at once from its stored progress instead of after the lease ends. It does nothing when another node
+// holds the job.
+func Release(ctx context.Context, job Job) error {
+	return runInTransaction(ctx, func(txCtx context.Context) error {
+		stored, err := Lock(txCtx, job.JobID)
+		if err != nil || stored == nil || stored.LeaseOwner != job.LeaseOwner {
+			return err
+		}
+		stored.LeaseOwner, stored.LeaseUntil = "", time.Time{}
+		return saveRun(txCtx, *stored, time.Now().UTC())
+	})
+}
+
 // Fail records a failed run. The job is tried again from its progress after a delay that doubles with each
 // attempt, or stops as failed after MaxAttempts. It does nothing when another node holds the job.
 func Fail(ctx context.Context, job Job, cause error, now time.Time) (Job, error) {
@@ -269,7 +283,11 @@ func RetryDelay(attempts int) time.Duration {
 }
 
 func saveRun(ctx context.Context, job Job, now time.Time) error {
-	return exec(ctx, scripts.UpdateBackgroundJobRun, nullable(job.LeaseOwner), job.LeaseUntil,
+	var leaseUntil interface{}
+	if !job.LeaseUntil.IsZero() {
+		leaseUntil = job.LeaseUntil
+	}
+	return exec(ctx, scripts.UpdateBackgroundJobRun, nullable(job.LeaseOwner), leaseUntil,
 		nullable(job.Progress), job.RunGeneration, now, job.JobID)
 }
 

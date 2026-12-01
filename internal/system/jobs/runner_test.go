@@ -121,3 +121,52 @@ func TestTheStartedRunnerRunsAJobItIsWokenFor(t *testing.T) {
 
 	require.Eventually(t, func() bool { return stored(t, job.JobID) == nil }, 5*time.Second, 10*time.Millisecond)
 }
+
+// blockingHandler saves progress, then waits for the server to stop.
+type blockingHandler struct {
+	saved chan struct{}
+}
+
+func (h *blockingHandler) Refresh(context.Context, []Job) {}
+
+func (h *blockingHandler) Run(ctx context.Context, _ *Job, save SaveFunc) error {
+	if _, err := save(`{"step":1}`); err != nil {
+		return err
+	}
+	close(h.saved)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestAGracefulStopLeavesTheJobPendingAndReleased covers a server that stops while a job runs: the run is not a
+// failure, and the job gives up its lease, so a node resumes it from its progress at once.
+func TestAGracefulStopLeavesTheJobPendingAndReleased(t *testing.T) {
+	newJobsDB(t)
+	ctx := context.Background()
+	handler := &blockingHandler{saved: make(chan struct{})}
+	registerForTest(t, handler)
+	Start()
+	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	require.NoError(t, err)
+	Wake()
+	select {
+	case <-handler.saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the job did not start")
+	}
+
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, Stop(stopCtx))
+
+	after := stored(t, job.JobID)
+	require.NotNil(t, after)
+	assert.Equal(t, StatusPending, after.Status)
+	assert.Zero(t, after.Attempts, "a stop is not a failed attempt")
+	assert.Empty(t, after.LastError)
+	assert.Empty(t, after.LeaseOwner, "the lease is released")
+	assert.Equal(t, `{"step":1}`, after.Progress)
+	resumed, err := Claim(ctx, job.JobID, "node-2", time.Now().UTC(), time.Minute)
+	require.NoError(t, err)
+	assert.NotNil(t, resumed, "another node takes it at once")
+}

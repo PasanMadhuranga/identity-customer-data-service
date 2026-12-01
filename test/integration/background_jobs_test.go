@@ -31,7 +31,7 @@ import (
 )
 
 // Test_BackgroundJobLifecycle runs a job through the store on the datasource of the suite: a merge, a run that a
-// merge makes start again, a failed attempt, and the end. The engines store the numbers, the text and the times
+// merge makes start again, a failed attempt, a run released on a stop, and the end. The engines store the numbers, the text and the times
 // of a job in different types, so each one is covered.
 func Test_BackgroundJobLifecycle(t *testing.T) {
 	ctx := context.Background()
@@ -81,9 +81,14 @@ func Test_BackgroundJobLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, early, "not before the retry delay")
 
-	last, err := jobs.Claim(ctx, job.JobID, "node-2", list[0].NotBefore.Add(time.Second), time.Minute)
+	retryAt := list[0].NotBefore.Add(time.Second)
+	stopped, err := jobs.Claim(ctx, job.JobID, "node-2", retryAt, time.Minute)
 	require.NoError(t, err)
-	require.NotNil(t, last)
+	require.NotNil(t, stopped)
+	require.NoError(t, jobs.Release(ctx, *stopped))
+	last, err := jobs.Claim(ctx, job.JobID, "node-3", retryAt, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, last, "a released job is taken at once")
 	require.NoError(t, jobs.Finish(ctx, *last))
 	list, err = jobs.OfTree(ctx, org, "integration_test")
 	require.NoError(t, err)

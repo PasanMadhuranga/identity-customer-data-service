@@ -20,6 +20,7 @@ package purge
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,4 +138,40 @@ func TestCancelKeepsTheValuesOfTheAttributesReportedAgain(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tasks, 1, "a task with no attribute left is removed")
 	assert.Equal(t, constants.Traits, tasks[0].Scope)
+}
+
+// TestCancelsAtOnceDoNotUndoEachOther covers two schema syncs that cancel different attributes of one purge at the
+// same time: each cancel applies to what the other left, so neither cancelled attribute comes back.
+func TestCancelsAtOnceDoNotUndoEachOther(t *testing.T) {
+	newPurgeDB(t)
+	ctx := context.Background()
+	for round := 0; round < 20; round++ {
+		task, err := Record(ctx, "org-a", "org-a", constants.IdentityAttributes, "",
+			[]string{"identity_attributes.phone", "identity_attributes.nickname", "identity_attributes.city"})
+		require.NoError(t, err)
+
+		var cancels sync.WaitGroup
+		for _, name := range []string{"identity_attributes.phone", "identity_attributes.nickname"} {
+			cancels.Add(1)
+			go func() {
+				defer cancels.Done()
+				assert.NoError(t, Cancel(ctx, "org-a", constants.IdentityAttributes, []string{name}))
+			}()
+		}
+		cancels.Wait()
+
+		tasks, err := TasksOfPrimaryOrg(ctx, "org-a")
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Equal(t, []string{"identity_attributes.city"}, tasks[0].AttributeNames, "round %d", round)
+		require.NoError(t, Cancel(ctx, "org-a", constants.IdentityAttributes, []string{"identity_attributes.city"}))
+		require.Empty(t, mustTasks(t, ctx), "round %d: %s", round, task.JobID)
+	}
+}
+
+func mustTasks(t *testing.T, ctx context.Context) []Task {
+	t.Helper()
+	tasks, err := TasksOfPrimaryOrg(ctx, "org-a")
+	require.NoError(t, err)
+	return tasks
 }

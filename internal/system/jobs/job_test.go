@@ -60,6 +60,13 @@ func stored(t *testing.T, jobID string) *Job {
 	return job
 }
 
+// isDone reports whether a job is kept as done.
+func isDone(t *testing.T, jobID string) bool {
+	t.Helper()
+	job := stored(t, jobID)
+	return job != nil && job.Status == StatusDone
+}
+
 func TestARequestWithTheSameKeyMergesIntoTheJob(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
@@ -128,7 +135,7 @@ func TestALeasedJobIsTakenOnlyOnceItsLeaseEnds(t *testing.T) {
 	assert.NotNil(t, stored(t, job.JobID), "a node that lost the job does not finish it")
 
 	require.NoError(t, Finish(ctx, *taken))
-	assert.Nil(t, stored(t, job.JobID))
+	assert.True(t, isDone(t, job.JobID))
 }
 
 func TestAJobMergedDuringARunRunsAgainFromTheStart(t *testing.T) {
@@ -155,7 +162,7 @@ func TestAJobMergedDuringARunRunsAgainFromTheStart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, rerun.RunGeneration)
 	require.NoError(t, Finish(ctx, *rerun))
-	assert.Nil(t, stored(t, job.JobID))
+	assert.True(t, isDone(t, job.JobID))
 }
 
 func TestAFailedRunIsTriedAgainLaterAndStopsAfterTheLastAttempt(t *testing.T) {

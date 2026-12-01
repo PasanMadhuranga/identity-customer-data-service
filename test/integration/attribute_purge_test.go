@@ -32,12 +32,14 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
 
 // Test_DeletedAttributeValuesArePurged deletes a trait through the schema service and runs the purge: the
-// values go from the profiles, the other traits stay, and the name can be used again once the purge is done.
+// values go from the profiles, the other traits stay, and the name can be used again once every node has seen the
+// purge end.
 func Test_DeletedAttributeValuesArePurged(t *testing.T) {
 	ctx := context.Background()
 	org := setup.TestOrg(t, fmt.Sprintf("purge-%d", time.Now().UnixNano()))
@@ -72,9 +74,17 @@ func Test_DeletedAttributeValuesArePurged(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]interface{}{"city": "Kandy"}, profile.Traits)
 	}
-	pending, err := purge.TasksOfPrimaryOrg(ctx, org.ID)
+	done, err := jobs.OfTree(ctx, org.ID, purge.JobType)
 	require.NoError(t, err)
-	require.Empty(t, pending)
+	require.Len(t, done, 1)
+	require.Equal(t, jobs.StatusDone, done[0].Status)
+	_, err = schemaSvc.AddProfileSchemaAttributesForScope(ctx,
+		[]schemaModel.ProfileSchemaAttribute{trait("tier")}, constants.Traits, org.ID)
+	require.Error(t, err, "the name is held until every node has seen the purge end")
+
+	retention := jobs.DoneRetention
+	jobs.DoneRetention = 0
+	t.Cleanup(func() { jobs.DoneRetention = retention })
 	_, err = schemaSvc.AddProfileSchemaAttributesForScope(ctx,
 		[]schemaModel.ProfileSchemaAttribute{trait("tier")}, constants.Traits, org.ID)
 	require.NoError(t, err)

@@ -50,7 +50,7 @@ type SaveFunc func(progress string) (*Job, error)
 
 // Handler does the work of one job type.
 type Handler interface {
-	// Refresh is given every job of the type, pending or failed, on each check of the runner. A type keeps in
+	// Refresh is given every job of the type that is pending or failed, on each check of the runner. A type keeps in
 	// memory what it needs from them, such as the values a pending job hides from reads.
 	Refresh(ctx context.Context, jobs []Job)
 	// Run does the work of a claimed job, from its progress. It calls save after each step it wants kept, and
@@ -210,14 +210,20 @@ func (r *runner) refresh(ctx context.Context) []Job {
 	if !Available(ctx) {
 		return nil
 	}
+	if err := removeDone(ctx, time.Now().UTC()); err != nil {
+		log.GetLogger().Debug("Could not remove the done background jobs", log.Error(err))
+	}
 	all, err := All(ctx)
 	if err != nil {
 		log.GetLogger().Debug("Could not read the background jobs", log.Error(err))
 		return nil
 	}
+	// A done job has nothing left for its type to keep in memory.
 	byType := map[string][]Job{}
 	for _, job := range all {
-		byType[job.JobType] = append(byType[job.JobType], job)
+		if job.Status != StatusDone {
+			byType[job.JobType] = append(byType[job.JobType], job)
+		}
 	}
 	for jobType, handler := range handlers() {
 		handler.Refresh(ctx, byType[jobType])

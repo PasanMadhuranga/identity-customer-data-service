@@ -21,6 +21,7 @@ package service
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,4 +122,25 @@ func TestWithoutTheTaskTableSchemaChangesWorkAsBefore(t *testing.T) {
 	phone.AttributeID, phone.AttributeName = "claim-phone", "identity_attributes.phone"
 	require.NoError(t, psstr.UpsertIdentityAttributes(env.ctx, env.orgID, []model.ProfileSchemaAttribute{claim, phone}))
 	require.NoError(t, psstr.UpsertIdentityAttributes(env.ctx, env.orgID, []model.ProfileSchemaAttribute{claim}))
+}
+
+// TestTheNameIsHeldUntilEveryNodeHasSeenThePurgeEnd covers a purge that just finished: other nodes may still hide
+// the values until their next check, so the name stays held until the done job is older than DoneRetention.
+func TestTheNameIsHeldUntilEveryNodeHasSeenThePurgeEnd(t *testing.T) {
+	env := newSchemaEnv(t)
+	stored := env.add(t, constants.Traits, trait("traits.tier"))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))
+	tasks := env.pendingPurges(t)
+	require.Len(t, tasks, 1)
+	claimed, err := jobs.Claim(env.ctx, tasks[0].JobID, "node-1", time.Now().UTC(), time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, jobs.Finish(env.ctx, *claimed))
+
+	_, err = env.svc.AddProfileSchemaAttributesForScope(env.ctx, []model.ProfileSchemaAttribute{trait("traits.tier")},
+		constants.Traits, env.orgID)
+	_ = requireClientErr(t, err, http.StatusConflict)
+
+	_, err = env.db.Exec(`UPDATE background_jobs SET updated_at = ?`, time.Now().UTC().Add(-jobs.DoneRetention))
+	require.NoError(t, err)
+	env.add(t, constants.Traits, trait("traits.tier"))
 }

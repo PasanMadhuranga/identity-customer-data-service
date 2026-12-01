@@ -73,27 +73,44 @@ func RunBackgroundJobsOnce(ctx context.Context) {
 
 type attributePurgeHandler struct{}
 
-// Refresh loads the pending purges into the memory of this node, with the organizations each covers, so that
-// reads hide their values.
+// Refresh loads the pending purges into the memory of this node, so that reads hide their values. Each
+// organization of the tree hides the attributes it does not define, which are those the purge removes from it: an
+// organization that defines its own attribute of the same name keeps its values, and reads must show them. When the
+// schema of an organization cannot be read, it hides every attribute of the purge, as hiding a value for a while
+// is safer than showing one that is being removed.
 func (attributePurgeHandler) Refresh(ctx context.Context, list []jobs.Job) {
-	tasks := make([]purge.Task, 0, len(list))
-	orgsByJob := make(map[string][]string, len(list))
+	logger := log.GetLogger()
+	byOrg := map[string][]purge.Task{}
+	schemas := map[string][]schemaModel.ProfileSchemaAttribute{}
 	for _, job := range list {
 		task, err := purge.TaskOf(job)
 		if err != nil {
-			log.GetLogger().Debug(fmt.Sprintf("Could not read attribute purge %s", job.JobID), log.Error(err))
+			logger.Debug(fmt.Sprintf("Could not read attribute purge %s", job.JobID), log.Error(err))
 			continue
 		}
 		orgs, err := purge.OrgsOf(ctx, task)
 		if err != nil {
-			log.GetLogger().Debug(fmt.Sprintf("Could not read the organizations of attribute purge %s", job.JobID),
+			logger.Debug(fmt.Sprintf("Could not read the organizations of attribute purge %s", job.JobID),
 				log.Error(err))
 			orgs = []string{task.OrgID}
 		}
-		tasks = append(tasks, task)
-		orgsByJob[task.JobID] = orgs
+		for _, orgID := range orgs {
+			hidden := task
+			attrs, read := schemas[orgID]
+			if !read {
+				if attrs, err = schemaService.GetEffectiveProfileSchemaAttributes(ctx, orgID); err != nil {
+					logger.Debug(fmt.Sprintf("Could not read the schema of organization %s", orgID), log.Error(err))
+					attrs = nil
+				}
+				schemas[orgID] = attrs
+			}
+			hidden.AttributeNames = undefinedNames(attrs, task)
+			if len(hidden.AttributeNames) > 0 {
+				byOrg[orgID] = append(byOrg[orgID], hidden)
+			}
+		}
 	}
-	purge.SetPending(tasks, func(task purge.Task) []string { return orgsByJob[task.JobID] })
+	purge.SetPendingByOrg(byOrg)
 }
 
 // Run removes the values from the profiles of each organization of the tree, from the progress of the job.

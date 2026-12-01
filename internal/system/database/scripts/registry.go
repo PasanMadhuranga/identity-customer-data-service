@@ -170,6 +170,8 @@ func AllQueries() map[string]model.DBQuery {
 		"UpdateBackgroundJobPayload":           UpdateBackgroundJobPayload,
 		"FailBackgroundJob":                    FailBackgroundJob,
 		"RestartBackgroundJob":                 RestartBackgroundJob,
+		"MarkBackgroundJobDone":                MarkBackgroundJobDone,
+		"DeleteDoneBackgroundJobs":             DeleteDoneBackgroundJobs,
 		"DeleteBackgroundJob":                  DeleteBackgroundJob,
 		"ProbeBackgroundJobs":                  ProbeBackgroundJobs,
 		"ListProfilesForAttributePurge":        ListProfilesForAttributePurge,

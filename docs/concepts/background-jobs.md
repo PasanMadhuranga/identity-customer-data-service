@@ -49,14 +49,14 @@ The jobs are the rows of `background_jobs`:
 |---|---|
 | `job_type`, `job_key` | What the job is, and the key that requests merge on |
 | `org_id`, `primary_org_id` | The organization whose change made the job, and the tree it covers |
-| `status` | `pending`, running or not, or `failed` |
+| `status` | `pending`, running or not; `failed`; or `done` |
 | `payload` | What the job does, as JSON its type defines |
 | `progress` | How far the run got, as JSON its type defines; empty before it starts |
 | `generation`, `run_generation` | The requests merged in, and the one the current run started from |
 | `attempts`, `last_error`, `not_before` | The failed runs, the last error, and when the job can run again |
 | `lease_owner`, `lease_until` | The node that holds the job, and until when |
 
-A job is removed when it is done.
+A job that did all its work is kept with `status = 'done'` for 60 seconds, twice the check interval, so that every node sees it end at its next check and drops what it kept in memory for it; the next check after that removes the row. A job type can rely on the done row until then: the attribute purge holds the attribute name, so that a new attribute of that name is not hidden by a node that has not yet seen the purge end. A new request for the same type and key makes a done job pending again, from the beginning.
 
 ---
 

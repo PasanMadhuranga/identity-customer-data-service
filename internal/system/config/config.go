@@ -72,7 +72,7 @@ type LogFileConfig struct {
 	// Format is the record format: "text" or "json". The default is "json".
 	Format string `yaml:"format"`
 	// Name is the name of the file. It is valid only in the block of a log type. The defaults are
-	// cds.log, http_access.log, and audit.log.
+	// cdd.log, http_access.log, and audit.log.
 	Name string `yaml:"name"`
 	// Dir is the directory of the file, relative to CDS_HOME unless absolute. The default is
 	// repository/logs.
@@ -279,6 +279,7 @@ type Config struct {
 	Cleanup      CleanupConfig      `yaml:"cleanup"`
 	MessageQueue MessageQueueConfig `yaml:"message_queue"`
 	Shutdown     ShutdownConfig     `yaml:"shutdown"`
+	Cache        CacheConfig        `yaml:"cache"`
 	// ApplicationIdentifierType selects how applications are identified: "app_id", as the shipped
 	// configuration sets it, or "client_id", which is also what an unset value means.
 	ApplicationIdentifierType string `yaml:"application_identifier_type"`
@@ -381,6 +382,28 @@ type IdentityResolutionConfig struct {
 // negative value is refused at start.
 type ShutdownConfig struct {
 	GracePeriodSeconds int `yaml:"grace_period_seconds"`
+}
+
+// CacheConfig is the cache section of the deployment configuration.
+type CacheConfig struct {
+	// Enabled turns every cache off when it is false.
+	Enabled *bool `yaml:"enabled"`
+	// Type is the cache type. "inmemory" is the only type.
+	Type string `yaml:"type"`
+	// Size is the maximum number of entries of each cache. Zero means the default.
+	Size int `yaml:"size"`
+	// Caches configures each cache by its name.
+	Caches map[string]CacheEntryConfig `yaml:"caches"`
+}
+
+// CacheEntryConfig sets one named cache.
+type CacheEntryConfig struct {
+	// Enabled turns the cache off when it is false.
+	Enabled *bool `yaml:"enabled"`
+	// TTLSeconds is the TTL of an entry. Zero means the default TTL of the cache.
+	TTLSeconds int `yaml:"ttl_seconds"`
+	// Size is the maximum number of entries of the cache. Zero means the size of the section.
+	Size int `yaml:"size"`
 }
 
 // UsesAppIDIdentifier reports whether applications are identified by the app ID.

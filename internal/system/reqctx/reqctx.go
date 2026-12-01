@@ -36,16 +36,13 @@ const (
 	ActorUser = "user"
 	// ActorApplication is an OAuth client that acts for itself.
 	ActorApplication = "application"
-	// ActorService is a trusted back-channel caller that uses the deployment credentials.
-	ActorService = "service"
+	// ActorAdmin is a caller that authenticated with the admin credentials of the deployment, for
+	// example the Identity Server extension. The credentials are shared, so the actor has no ID.
+	ActorAdmin = "admin_credentials"
 	// ActorSystem is CDS itself, for example a background worker.
 	ActorSystem = "system"
 	// ActorAnonymous is a caller with no verified identity.
 	ActorAnonymous = "anonymous"
-
-	// ServiceAdminActorID is the ID of a service actor that authenticated with the admin
-	// credentials of the deployment, for example the Identity Server extension.
-	ServiceAdminActorID = "admin_credentials"
 )
 
 // Actor is the principal that made a request.
@@ -54,8 +51,6 @@ type Actor struct {
 	Type string
 	// ID identifies the principal. It is empty for an anonymous actor.
 	ID string
-	// ClientID is the OAuth client that the principal used, when one is known.
-	ClientID string
 }
 
 // Info holds the facts of one request. All methods are safe on a nil Info and safe for concurrent

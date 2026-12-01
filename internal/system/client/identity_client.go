@@ -218,9 +218,13 @@ func newOutboundHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 // If system app grant is enabled, it uses system_app_grant
 // Otherwise, it falls back to client_credentials per org.
 func (c *IdentityClient) FetchToken(orgHandle string) (string, error) {
+	return c.fetchTokenWithScope(orgHandle, managementAPIScope)
+}
+
+// fetchTokenWithScope obtains a token of the organization with the given scope.
+func (c *IdentityClient) fetchTokenWithScope(orgHandle, scope string) (string, error) {
 	logger := log.GetLogger()
 	authCfg := config.GetCDSRuntime().Config.AuthServer
-	scope := managementAPIScope
 
 	if authCfg.IsSystemAppGrantEnabled {
 		logger.Debug(fmt.Sprintf("Fetching token using system_app_grant for org: %s", orgHandle))
@@ -479,7 +483,7 @@ func (c *IdentityClient) FetchApplicationIdentifier(
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	log.GetLogger().Info("Filtering applications at:" + u.String())
+	log.GetLogger().Debug("Filtering applications at:" + u.String())
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		errorMsg := fmt.Sprintf("Failed to fetch applications for org: %s", orgHandle)
@@ -716,7 +720,7 @@ func isUnauthorized(err error) bool {
 
 func (c *IdentityClient) introspectWith(introspectionEndpoint string, authenticate func(*http.Request),
 	form url.Values) (map[string]interface{}, error) {
-	log.GetLogger().Info("Introspecting token at endpoint: " + introspectionEndpoint)
+	log.GetLogger().Debug("Introspecting token at endpoint: " + introspectionEndpoint)
 	req, err := http.NewRequest("POST", introspectionEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
@@ -777,10 +781,10 @@ func (c *IdentityClient) GetProfileSchema(orgHandle string) ([]model.ProfileSche
 		logger.Debug(fmt.Sprintf("Failed to fetch dialects for the organization:%s", orgHandle), log.Error(err))
 		return nil, err
 	}
-	logger.Info(fmt.Sprintf("Fetched %d dialects for the organization:%s", len(dialects), orgHandle))
+	logger.Debug(fmt.Sprintf("Fetched %d dialects for the organization:%s", len(dialects), orgHandle))
 	var result []model.ProfileSchemaAttribute
 	for _, dialect := range dialects {
-		logger.Info("Processing dialect", log.String("dialectURI", fmt.Sprintf("%v", dialect["dialectURI"])))
+		logger.Debug("Processing dialect", log.String("dialectURI", fmt.Sprintf("%v", dialect["dialectURI"])))
 		dialectURI := fmt.Sprintf("%v", dialect["dialectURI"])
 		dialectID := fmt.Sprintf("%v", dialect["id"])
 
@@ -974,7 +978,7 @@ func (c *IdentityClient) GetLocalClaimsMap(orgHandle string) (map[string]map[str
 		return nil, err
 	}
 	logger := log.GetLogger()
-	logger.Info("Fetching local claims from endpoint: " + endpoint)
+	logger.Debug("Fetching local claims from endpoint: " + endpoint)
 	req, _ := http.NewRequest("GET", endpoint, nil)
 	token, err := c.FetchToken(orgHandle)
 	if err != nil {
@@ -1004,11 +1008,7 @@ func (c *IdentityClient) GetLocalClaimsMap(orgHandle string) (map[string]map[str
 	var claims []map[string]interface{}
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		errorMsg := fmt.Sprintf(
-			"Failed to fetch local claims, status code: %d, response: %s",
-			resp.StatusCode,
-			string(body),
-		)
+		errorMsg := fmt.Sprintf("Failed to fetch local claims, status code: %d", resp.StatusCode)
 		logger.Debug(errorMsg, log.Error(err))
 		return nil, errors2.NewServerError(errors2.ErrorMessage{
 			Code:        errors2.GetLocalClaimsFailed.Code,

@@ -114,6 +114,11 @@ var (
 		Message: "Error while persisting the service credentials of the organization.",
 	}
 
+	GetUserClaimsFailed = ErrorMessage{
+		Code:    errorPrefix + "15116",
+		Message: "Error while fetching the attributes of a user from the identity server.",
+	}
+
 	AddUnificationRule = ErrorMessage{
 		Code:    errorPrefix + "15201",
 		Message: "Error while adding unification rules.",
@@ -294,6 +299,13 @@ var (
 		Code:        errorPrefix + "11018",
 		Message:     "Identity attributes cannot be updated.",
 		Description: "The identity attributes of a profile linked to a user come from the identity provider",
+	}
+
+	NoPermanentProfile = ErrorMessage{
+		Code:    errorPrefix + "11019",
+		Message: "User has no permanent profile.",
+		Description: "No permanent profile exists for the given user_id. A profile can only be linked to a user " +
+			"that the identity provider has synced",
 	}
 
 	UnificationRuleNotFound = ErrorMessage{

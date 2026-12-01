@@ -38,11 +38,10 @@ config/repository/database/
 
 # IDE settings, swap files, and temporary artifacts
 .idea
-.vscode
+# The debug configurations of docs/guides/debugging.md are shared; other VS Code settings are not.
+.vscode/*
+!.vscode/launch.json
 *.swp
 *.swo
 *~
 *.tgz
-
-# Local development setup work directory
-.local-dev/

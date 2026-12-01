@@ -36,6 +36,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/pagination"
 	"github.com/wso2/identity-customer-data-service/internal/system/security"
 
+	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile/provider"
@@ -43,6 +44,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
@@ -311,10 +313,10 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 	)
 
 	if len(filters) > 0 {
-		logger.Info("Fetching profiles with filters + cursor pagination")
+		logger.Debug("Fetching profiles with filters + cursor pagination")
 		profiles, hasMore, err = profilesService.GetAllProfilesWithFilterCursor(ctx, org.ID, filters, limit, cursor)
 	} else {
-		logger.Info("Fetching all profiles + cursor pagination")
+		logger.Debug("Fetching all profiles + cursor pagination")
 		profiles, hasMore, err = profilesService.GetAllProfilesCursor(ctx, org.ID, limit, cursor)
 	}
 
@@ -899,32 +901,39 @@ func (ph *ProfileHandler) LinkProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// When the user already has a profile, the anonymous identity attributes only fill those it has no value for.
-	identityAttributes := existingProfile.IdentityAttributes
+	// Link only to a user that has a permanent profile.
 	userProfile, err := profilesService.FindProfileByUserID(ctx, userID, org.ID)
 	if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) {
 		utils.HandleError(w, err)
 		return
 	}
-	if err == nil && userProfile != nil {
-		identityAttributes = profileService.WithoutAttributesOf(identityAttributes, userProfile.IdentityAttributes)
+	if err != nil || userProfile == nil {
+		clientError := errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.NoPermanentProfile.Code,
+			Message:     errors2.NoPermanentProfile.Message,
+			Description: errors2.NoPermanentProfile.Description,
+		}, http.StatusNotFound)
+		utils.HandleError(w, clientError)
+		return
 	}
 
+	// Keep only the anonymous identity attributes that the permanent profile has no value for.
 	profileRequest := model.ProfileRequest{
-		UserID:             userID,
-		IdentityAttributes: identityAttributes,
-		Traits:             existingProfile.Traits,
-		ApplicationData:    profileService.WideAppDataMap(existingProfile.ApplicationData),
+		UserID: userID,
+		IdentityAttributes: profileService.WithoutAttributesOf(existingProfile.IdentityAttributes,
+			userProfile.IdentityAttributes),
+		Traits:          existingProfile.Traits,
+		ApplicationData: profileService.WideAppDataMap(existingProfile.ApplicationData),
 	}
 
-	_, err = profilesService.UpdateProfile(ctx, profileID, org.ID, profileRequest)
+	_, err = profilesService.LinkProfile(ctx, profileID, org.ID, profileRequest)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
 	}
 
-	log.GetLogger().Info(fmt.Sprintf("Linked profile: %s to user: %s in organization: %s", profileID, userID,
-		org.ID))
+	log.GetLogger().Debug("Linked the profile to a user.", log.String(log.KeyProfileID, profileID),
+		log.String(log.KeyUserID, userID), log.String("org_id", org.ID))
 
 	linkResponse := model.ProfileLinkResponse{
 		ProfileID: profileID,
@@ -967,8 +976,6 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	audit.AddDetail(ctx, "sync_event", profileSync.Event)
 	identityClaims := profileSync.Claims
 	orgHandle := profileSync.OrgHandle
-	// The body names the organization of the user, which can differ from the organization of the path.
-	audit.AddDetail(ctx, "synced_org", orgHandle)
 
 	if orgHandle == "" {
 		// orgHandle = utils.ExtractOrgHandleFromPath(request)
@@ -1010,17 +1017,41 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 
 	if profileSync.Event == constants.AddUserEvent {
 		if profileSync.ProfileCookie != "" && profileSync.UserID != "" {
-			logger.Debug("Syncing profile for user id: " + profileSync.UserID + " with a profile cookie")
-			cookieObj, err := profilesService.GetProfileCookieByID(ctx, profileSync.ProfileCookie, org.ID)
-			if err == nil && cookieObj != nil && cookieObj.IsActive {
-				profileID = cookieObj.ProfileID
-				logger.Debug("Found active profile cookie with profile id: " + profileID)
-				audit.SetTargetID(ctx, profileID)
+			logger.Debug("Syncing profile for a user with a profile cookie.",
+				log.String(log.KeyUserID, profileSync.UserID))
+			createOwnProfile := func(reason string) {
+				logger.Debug("Not linking the profile cookie to the new user. Creating a profile for the user.",
+					log.String("reason", reason), log.String(log.KeyUserID, profileSync.UserID))
+				if err := createProfileForUserIfMissing(ctx, profilesService, profileSync.UserID, org.ID,
+					identityClaims); err != nil {
+					utils.HandleError(writer, err)
+				}
 			}
+
+			cookieObj, err := profilesService.GetProfileCookieByID(ctx, profileSync.ProfileCookie, org.ID)
+			if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileCookieNotFound.Code) {
+				utils.HandleError(writer, err)
+				return
+			}
+			if cookieObj == nil {
+				createOwnProfile("the cookie is unknown")
+				return
+			}
+			if !cookieObj.IsActive {
+				createOwnProfile("the cookie is inactive")
+				return
+			}
+			profileID = cookieObj.ProfileID
+			logger.Debug("Found active profile cookie with profile id: " + profileID)
+			audit.SetTargetID(ctx, profileID)
 
 			// This scenario is when the user anonymously tried and then trying to signup or login. So profile with
 			// profile id exists
 			existingProfile, err = profilesService.GetProfile(ctx, profileID, org.ID)
+			if utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) || (err == nil && existingProfile == nil) {
+				createOwnProfile("the profile of the cookie does not exist")
+				return
+			}
 			if err != nil {
 				utils.HandleError(writer, err)
 				return
@@ -1028,35 +1059,31 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 			if existingProfile != nil && isLinkedToAnotherUser(existingProfile, profileSync.UserID) {
 				// The profile of the cookie (or the profile it is merged into) already belongs to a different
 				// user. Do not give it to the new user. Create a separate profile for the new user instead.
-				logger.Warn(fmt.Sprintf("Profile: %s is already linked to a different user. Not linking it "+
-					"to the new user: %s.", existingProfile.ProfileID, profileSync.UserID))
-				if err := createProfileForUserIfMissing(ctx, profilesService, profileSync.UserID, org.ID,
-					identityClaims); err != nil {
-					utils.HandleError(writer, err)
-				}
+				logger.Warn("Profile is already linked to a different user. Not linking it to the new user.",
+					log.String(log.KeyProfileID, existingProfile.ProfileID))
+				createOwnProfile("the profile of the cookie belongs to another user")
 				return
 			}
 			if existingProfile != nil {
-				// Update identity attributes based on claim URIs
-				if existingProfile.IdentityAttributes == nil {
-					existingProfile.IdentityAttributes = make(map[string]interface{})
-				}
-
-				for claimURI, value := range identityClaims {
-					attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-					setNestedMapValue(existingProfile.IdentityAttributes, attributeKeyPath, value)
-				}
-
 				profileRequest := model.ProfileRequest{
 					UserID:             profileSync.UserID,
-					IdentityAttributes: existingProfile.IdentityAttributes,
+					IdentityAttributes: withIdentityClaims(existingProfile.IdentityAttributes, identityClaims),
 					Traits:             existingProfile.Traits,
 					ApplicationData:    profileService.WideAppDataMap(existingProfile.ApplicationData),
 				}
 
 				// Save updated profile
 				audit.SetTargetID(ctx, auditTargetOf(existingProfile))
-				_, err = profilesService.UpdateProfile(ctx, existingProfile.ProfileID, org.ID, profileRequest)
+				_, err = profilesService.LinkProfile(ctx, existingProfile.ProfileID, org.ID, profileRequest)
+				if utils.HasClientErrorCode(err, errors2.ProfileAlreadyLinked.Code) {
+					logger.Warn(fmt.Sprintf("Profile: %s is already linked to a different user. Not linking it "+
+						"to the new user: %s.", existingProfile.ProfileID, profileSync.UserID))
+					if err := createProfileForUserIfMissing(ctx, profilesService, profileSync.UserID, org.ID,
+						identityClaims); err != nil {
+						utils.HandleError(writer, err)
+					}
+					return
+				}
 				if err != nil {
 					utils.HandleError(writer, err)
 					return
@@ -1065,7 +1092,8 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 			}
 			return
 		} else if profileSync.ProfileCookie == "" && profileSync.UserID != "" {
-			logger.Debug("Syncing profile for user id: " + profileSync.UserID + " without profile cookie")
+			logger.Debug("Syncing profile for a user without a profile cookie.",
+				log.String(log.KeyUserID, profileSync.UserID))
 			// this is when we create a profile for a new user created in IS
 			if err := createProfileForUserIfMissing(ctx, profilesService, profileSync.UserID, org.ID,
 				identityClaims); err != nil {
@@ -1084,7 +1112,7 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 			return
 		}
 		if existingProfile == nil {
-			logger.Debug("No profile found for user: " + profileSync.UserID)
+			logger.Debug("No profile found for the user.", log.String(log.KeyUserID, profileSync.UserID))
 			return
 		}
 		audit.SetTargetID(ctx, existingProfile.ProfileID)
@@ -1099,30 +1127,31 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	if profileSync.Event == constants.UpdateUserClaimsEvent || profileSync.Event == constants.UpdateUserClaimEvent {
 		if profileSync.UserID != "" {
 			existingProfile, err = profilesService.FindProfileByUserID(ctx, profileSync.UserID, org.ID)
-			if err != nil {
+			if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) {
 				utils.HandleError(writer, err)
 				return
 			}
 			if existingProfile == nil {
-				log.GetLogger().Info("creating new profile for user: " + profileSync.UserID)
-				identityAttributes := make(map[string]interface{})
-
-				for claimURI, value := range identityClaims {
-					attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-					setNestedMapValue(identityAttributes, attributeKeyPath, value)
-				}
-
-				profileRequest := model.ProfileRequest{
-					UserID:             profileSync.UserID,
-					IdentityAttributes: identityAttributes,
-				}
-				created, err := profilesService.CreateProfile(ctx, profileRequest, org.ID)
+				// The event carries only the changed claims. Create the permanent profile with all the
+				// attributes of the user, fetched from the identity provider.
+				notFound := err
+				created, err := createProfileFromIdentityProvider(ctx, profilesService, org, profileSync.UserID,
+					identityClaims)
 				if err != nil {
 					utils.HandleError(writer, err)
 					return
 				}
-				audit.SetTargetID(ctx, created.ProfileID)
-				return
+				if !created {
+					if notFound == nil {
+						notFound = errors2.NewClientError(errors2.ErrorMessage{
+							Code:        errors2.ProfileNotFound.Code,
+							Message:     errors2.ProfileNotFound.Message,
+							Description: "No profile found for the user.",
+						}, http.StatusNotFound)
+					}
+					utils.HandleError(writer, notFound)
+					return
+				}
 			} else {
 				audit.SetTargetID(ctx, existingProfile.ProfileID)
 				// Update identity attributes based on claim URIs
@@ -1154,7 +1183,7 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	}
 
 	if profileSync.Event == constants.AuthenticationSuccess {
-		logger.Info("Authentication success event received for user: " + profileSync.UserID)
+		logger.Debug("Authentication success event received.", log.String(log.KeyUserID, profileSync.UserID))
 
 		if profileSync.UserID == "" {
 			clientError := errors2.NewClientError(errors2.ErrorMessage{
@@ -1168,8 +1197,8 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 
 		// cookie + userId (anonymous → authenticated)
 		if profileSync.ProfileCookie != "" {
-			logger.Debug("Syncing profile for user id: " + profileSync.UserID +
-				" with profile cookie: " + profileSync.ProfileCookie)
+			logger.Debug("Syncing profile for a user with a profile cookie.",
+				log.String(log.KeyUserID, profileSync.UserID))
 
 			// Step 1: Resolve anonymous profile from cookie
 			var anonymousProfile *model.ProfileResponse
@@ -1204,11 +1233,12 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 				// The profile of the cookie (or the profile it is merged into) is already linked to a user.
 				// Do not give a profile of a different user to this user.
 				if isLinkedToAnotherUser(anonymousProfile, profileSync.UserID) {
-					logger.Warn(fmt.Sprintf("Profile: %s is already linked to a different user. Not linking it "+
-						"to the user: %s.", anonymousProfile.ProfileID, profileSync.UserID))
+					logger.Warn("Profile is already linked to a different user. Not linking it to the user.",
+						log.String(log.KeyProfileID, anonymousProfile.ProfileID))
 				} else {
-					logger.Debug("Profile: " + anonymousProfile.ProfileID + " is already linked to the user: " +
-						profileSync.UserID + ". No action needed.")
+					logger.Debug("Profile is already linked to the user. No action needed.",
+						log.String(log.KeyProfileID, anonymousProfile.ProfileID),
+						log.String(log.KeyUserID, profileSync.UserID))
 				}
 			} else if anonymousProfile != nil && existingUserProfile != nil {
 				if anonymousProfile.ProfileID != existingUserProfile.ProfileID {
@@ -1228,8 +1258,8 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 						ApplicationData: profileService.WideAppDataMap(anonymousProfile.ApplicationData),
 					}
 					audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
-					_, err = profilesService.UpdateProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
-					if err != nil {
+					_, err = profilesService.LinkProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
+					if err != nil && !isLinkedByAnotherRequest(err, anonymousProfile.ProfileID, profileSync.UserID) {
 						utils.HandleError(writer, err)
 						return
 					}
@@ -1239,37 +1269,26 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 						existingUserProfile.ProfileID + ". No action needed.")
 				}
 			} else if anonymousProfile != nil && existingUserProfile == nil {
-				// Only anonymous profile exists. Attach userId and make it into a permanent profile.
-				logger.Info("Attaching user id: " + profileSync.UserID +
-					" to anonymous profile with profile id: " + anonymousProfile.ProfileID)
-
-				profileRequest := model.ProfileRequest{
-					UserID:             profileSync.UserID,
-					IdentityAttributes: anonymousProfile.IdentityAttributes,
-					Traits:             anonymousProfile.Traits,
-					ApplicationData:    profileService.WideAppDataMap(anonymousProfile.ApplicationData),
-				}
-
-				audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
-				_, err = profilesService.UpdateProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
-				if err != nil {
+				if err := makeAnonymousProfilePermanent(ctx, profilesService, org, anonymousProfile,
+					profileSync.UserID); err != nil {
 					utils.HandleError(writer, err)
 					return
 				}
 			} else {
 				// Cookie was stale or invalid. No anonymous session data to recover.
-				logger.Debug("Cookie was stale or invalid for user id: " + profileSync.UserID +
-					". No anonymous profile to link.")
+				logger.Debug("Cookie was stale or invalid. No anonymous profile to link.",
+					log.String(log.KeyUserID, profileSync.UserID))
 			}
 		} else {
 			// Decide whether to create a profile here for existing user accounts that misses profile.
-			logger.Debug("No profile cookie provided for user id: " + profileSync.UserID)
+			logger.Debug("No profile cookie provided.", log.String(log.KeyUserID, profileSync.UserID))
 		}
 	}
 	// A session that ended by logout or by timing out leaves the cookie of the browser behind. Deactivate it, so
 	// that what happens next in that browser is not added to the profile of this user.
 	if profileSync.Event == constants.SessionTermination || profileSync.Event == constants.SessionExpiry {
-		logger.Info("Event received " + profileSync.Event + " for user: " + profileSync.UserID)
+		logger.Debug("Session end event received.", log.String("event", profileSync.Event),
+			log.String(log.KeyUserID, profileSync.UserID))
 		if profileSync.UserID != "" {
 			if strings.TrimSpace(profileSync.ProfileCookie) == "" {
 				logger.Debug("No profile cookie provided for session termination. Skipping cookie deactivation.")
@@ -1282,7 +1301,7 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 			}
 
 			if existingProfile == nil {
-				logger.Debug("No profile found for user: " + profileSync.UserID)
+				logger.Debug("No profile found for the user.", log.String(log.KeyUserID, profileSync.UserID))
 				return
 			}
 			audit.SetTargetID(ctx, existingProfile.ProfileID)
@@ -1491,6 +1510,117 @@ func auditTargetOf(profile *model.ProfileResponse) string {
 
 func isLinkedToAnotherUser(profile *model.ProfileResponse, userID string) bool {
 	return profile != nil && profile.UserID != "" && profile.UserID != userID
+}
+
+// makeAnonymousProfilePermanent handles a sign-in of a user who has no permanent profile, with the cookie
+// of an anonymous profile. The identity server never sent the attributes of such a user, such as a user who
+// existed before CDS was enabled, and the event carries none. The attributes of the user are fetched from the
+// identity provider, and the anonymous profile becomes the permanent profile of the user with them, as a new
+// user with the cookie gets. If they cannot be fetched, the profile stays temporary, and the next sign-in of
+// the user tries again.
+func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
+	org orgModel.Ref, anonymousProfile *model.ProfileResponse, userID string) error {
+	logger := log.GetLogger()
+	userClaims, fetched := fetchUserClaims(ctx, org, userID)
+	if !fetched {
+		return nil
+	}
+
+	logger.Debug("Attaching a user and their attributes to the anonymous profile.",
+		log.String(log.KeyProfileID, anonymousProfile.ProfileID), log.String(log.KeyUserID, userID))
+	profileRequest := model.ProfileRequest{
+		UserID:             userID,
+		IdentityAttributes: withIdentityClaims(anonymousProfile.IdentityAttributes, userClaims),
+		Traits:             anonymousProfile.Traits,
+		ApplicationData:    profileService.WideAppDataMap(anonymousProfile.ApplicationData),
+	}
+	audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
+	_, err := profilesService.LinkProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
+	if err != nil && !isLinkedByAnotherRequest(err, anonymousProfile.ProfileID, userID) {
+		return err
+	}
+	return nil
+}
+
+// createProfileFromIdentityProvider creates the permanent profile of a user who has none, from a claim update
+// of the user. It fetches the attributes of the user from the identity provider, and sets the changed claims of
+// the event over them. It reports false, and creates nothing, when they cannot be fetched: a profile with only
+// the changed claims would hold part of the attributes of the user.
+func createProfileFromIdentityProvider(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
+	org orgModel.Ref, userID string, changedClaims map[string]interface{}) (bool, error) {
+	userClaims, fetched := fetchUserClaims(ctx, org, userID)
+	if !fetched {
+		return false, nil
+	}
+	claims := make(map[string]interface{}, len(userClaims)+len(changedClaims))
+	for claimURI, value := range userClaims {
+		claims[claimURI] = value
+	}
+	for claimURI, value := range changedClaims {
+		claims[claimURI] = value
+	}
+	log.GetLogger().Debug("Creating the permanent profile of a user from their attributes.",
+		log.String(log.KeyUserID, userID))
+	return true, createProfileForUserIfMissing(ctx, profilesService, userID, org.ID, claims)
+}
+
+// fetchUserClaims fetches the claims of a user from the identity provider. It reports false, after logging
+// why, when they cannot be fetched, and the caller then creates no permanent profile for the user.
+func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[string]interface{}, bool) {
+	logger := log.GetLogger()
+	// Logs above DEBUG carry no user ID.
+	logger.Debug("Fetching the attributes of a user from the identity provider.",
+		log.String(log.KeyUserID, userID))
+	const notCreated = " Not creating a permanent profile for the user."
+	subOrg, err := orgService.IsSubOrgHandle(ctx, org.Handle)
+	if err != nil {
+		logger.Warn("Failed to read the organization of the user."+notCreated, log.Error(err))
+		return nil, false
+	}
+	if subOrg {
+		// The user of a sub organization is read from the organization itself, which CDS does not get
+		// tokens for.
+		logger.Warn("Cannot fetch the attributes of a user of a sub organization."+notCreated,
+			log.String(log.KeyOrg, org.Handle))
+		return nil, false
+	}
+	fetcher, ok := idp.GetAdapter().(idp.UserClaimsFetcher)
+	if !ok {
+		logger.Warn("The identity provider does not give the attributes of a user." + notCreated)
+		return nil, false
+	}
+	claims, found, err := fetcher.FetchUserClaims(ctx, org.Handle, userID)
+	if err != nil {
+		logger.Warn("Failed to fetch the attributes of the user."+notCreated, log.Error(err))
+		return nil, false
+	}
+	if !found {
+		logger.Warn("The identity provider has no such user." + notCreated)
+		return nil, false
+	}
+	return claims, true
+}
+
+// withIdentityClaims returns the identity attributes with the identity claims set over them, each claim
+// under the last segment of its URI.
+func withIdentityClaims(identityAttributes, identityClaims map[string]interface{}) map[string]interface{} {
+	if identityAttributes == nil {
+		identityAttributes = make(map[string]interface{})
+	}
+	for claimURI, value := range identityClaims {
+		setNestedMapValue(identityAttributes, extractClaimKeyFromLocalURI(claimURI), value)
+	}
+	return identityAttributes
+}
+
+// isLinkedByAnotherRequest reports whether a link failed because a different user has the profile.
+func isLinkedByAnotherRequest(err error, profileID, userID string) bool {
+	if !utils.HasClientErrorCode(err, errors2.ProfileAlreadyLinked.Code) {
+		return false
+	}
+	log.GetLogger().Warn(fmt.Sprintf("Profile: %s is already linked to a different user. Not linking it "+
+		"to the user: %s.", profileID, userID))
+	return true
 }
 
 // createProfileForUserIfMissing creates a profile for the user from the identity claims, if the user has no

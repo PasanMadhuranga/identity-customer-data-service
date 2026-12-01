@@ -23,6 +23,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
@@ -70,11 +71,8 @@ func AuthnWithAdminCredentials(r *http.Request) error {
 	}
 
 	// The deployment credentials identify a trusted back-channel caller, not a person. The record
-	// names the credential type, not the configured user name.
-	reqctx.From(r.Context()).SetActor(reqctx.Actor{
-		Type: reqctx.ActorService,
-		ID:   reqctx.ServiceAdminActorID,
-	})
+	// names the credential type only, not the configured user name.
+	reqctx.From(r.Context()).SetActor(reqctx.Actor{Type: reqctx.ActorAdmin})
 	return nil
 }
 
@@ -151,8 +149,8 @@ func authenticate(r *http.Request) (map[string]interface{}, error) {
 
 // actorOf derives the actor of a request from the claims of its token. The actor is an
 // application, identified by its client ID, when the token was issued to the client itself. Else
-// it is a user, and the client ID names the application that the user acted through. The log
-// streams use the actor, so that every record of a request names the same principal.
+// it is a user, identified by the subject. The log streams use the actor, so that every record of
+// a request names the same principal.
 func actorOf(claims map[string]interface{}) reqctx.Actor {
 	subject, _ := claims[constants.SUBClaim].(string)
 	clientID, _ := claims[constants.ClientIDClaim].(string)
@@ -170,11 +168,19 @@ func actorOf(claims map[string]interface{}) reqctx.Actor {
 	tokenType, _ := claims[constants.AuthorizedUserTypeClaim].(string)
 	if strings.EqualFold(tokenType, constants.AuthorizedUserTypeApplication) ||
 		principal == "" || principal == clientID {
-		// The ID of an application actor is its client ID, so the record does not repeat it.
 		return reqctx.Actor{Type: reqctx.ActorApplication, ID: clientID}
 	}
 	// A user with no subject claim has no ID in the record.
-	return reqctx.Actor{Type: reqctx.ActorUser, ID: subject, ClientID: clientID}
+	return reqctx.Actor{Type: reqctx.ActorUser, ID: userIDOf(subject)}
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func userIDOf(subject string) string {
+	if subject == "" || uuidPattern.MatchString(subject) {
+		return subject
+	}
+	return log.Mask(subject)
 }
 
 // authorize checks the scopes of the claims against the operation.

@@ -19,6 +19,7 @@
 package services
 
 import (
+	"context"
 	"net/http"
 
 	orgHandler "github.com/wso2/identity-customer-data-service/internal/organization/handler"
@@ -44,6 +45,14 @@ func NewOrganizationService(mux *http.ServeMux) *OrganizationService {
 
 	// Sub organization paths are /t/{primary_handle}/o/{org_id}/...
 	utils.SubOrgResolver = orgService.SubOrgHandleOf
+	// An audit record names the organization by its ID.
+	audit.OrgIDOf = func(ctx context.Context, handle string) (string, bool) {
+		ref, found, err := orgService.LookupOrganization(ctx, handle)
+		if err != nil || !found {
+			return "", false
+		}
+		return ref.ID, true
+	}
 	utils.IsSubOrgHandle = orgService.IsSubOrgHandle
 
 	const base = constants.APIBasePath + "/v1"

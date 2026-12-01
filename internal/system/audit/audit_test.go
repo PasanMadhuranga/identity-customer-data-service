@@ -61,6 +61,7 @@ func serve(t *testing.T, method, pattern, target string, event Event,
 	request := httptest.NewRequest(method, target, nil)
 	request.Header.Set(httpmw.CorrelationIDHeader, "corr-1")
 	request.Header.Set("User-Agent", "test-agent")
+	request.RemoteAddr = publicPeer
 	httpmw.RequestContext(mux).ServeHTTP(httptest.NewRecorder(), request)
 
 	var records []map[string]any
@@ -77,7 +78,7 @@ func authenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		info := reqctx.From(r.Context())
 		info.SetOrg("carbon.super", "")
-		info.SetActor(reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1", ClientID: "console"})
+		info.SetActor(reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1"})
 		next(w, r)
 	}
 }
@@ -96,10 +97,10 @@ func TestWrapRecordsSucceededWrite(t *testing.T) {
 	assert.Equal(t, "delete", record["action"])
 	assert.Equal(t, "corr-1", record["correlation_id"])
 	assert.Equal(t, map[string]any{"handle": "carbon.super"}, record["org"])
-	assert.Equal(t, map[string]any{"type": "user", "id": "user-1", "client_id": "console"}, record["actor"])
+	assert.Equal(t, map[string]any{"type": "user", "id": "user-1"}, record["actor"])
 	assert.Equal(t, map[string]any{"type": "profile", "id": "p-1"}, record["target"])
 	assert.Equal(t, map[string]any{"result": "succeeded", "status": float64(204)}, record["outcome"])
-	assert.Equal(t, "test-agent", record["client"].(map[string]any)["user_agent"])
+	assert.Equal(t, map[string]any{"ip": "8.8.4.4", "user_agent": "test-agent"}, record["client"])
 	assert.NotContains(t, record, "details")
 }
 
@@ -205,4 +206,84 @@ func TestWrapRecordsFailureWhenHandlerPanics(t *testing.T) {
 	assert.Equal(t, "profile.delete", record["event"])
 	outcome := record["outcome"].(map[string]any)
 	assert.Equal(t, "failed", outcome["result"])
+}
+
+// publicPeer is a public TCP peer address for the test requests.
+const publicPeer = "8.8.4.4:4711"
+
+func TestClientIsRecordedOnlyForPublicPeer(t *testing.T) {
+	for peer, recorded := range map[string]bool{
+		"8.8.4.4:4711":           true,
+		"10.0.0.7:4711":          false,
+		"127.0.0.1:4711":         false,
+		"100.64.1.2:4711":        false,
+		"[::1]:4711":             false,
+		"[fd00::1]:4711":         false,
+		"[2606:4700::1111]:4711": true,
+	} {
+		t.Run(peer, func(t *testing.T) {
+			var out bytes.Buffer
+			defer captureOutput(&out)()
+			mux := http.NewServeMux()
+			mux.HandleFunc("DELETE /profiles/{profileId}", Wrap(ProfileDelete, authenticated(
+				func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })))
+			request := httptest.NewRequest(http.MethodDelete, "/profiles/p-1", nil)
+			request.RemoteAddr = peer
+			httpmw.RequestContext(mux).ServeHTTP(httptest.NewRecorder(), request)
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &record))
+			if recorded {
+				assert.Contains(t, record, "client")
+			} else {
+				assert.NotContains(t, record, "client", "a private peer is a proxy, not the client")
+			}
+		})
+	}
+}
+
+func TestRecordNamesTheOrganizationByID(t *testing.T) {
+	previous := OrgIDOf
+	OrgIDOf = func(_ context.Context, handle string) (string, bool) {
+		if handle == "carbon.super" {
+			return "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d", true
+		}
+		return "", false
+	}
+	defer func() { OrgIDOf = previous }()
+
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	records := serve(t, "DELETE", "/profiles/{profileId}", "/profiles/p-1", ProfileDelete, authenticated(ok))
+	require.Len(t, records, 1)
+	assert.Equal(t, map[string]any{"id": "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d"}, records[0]["org"],
+		"a known organization is named by its ID only")
+
+	OrgIDOf = func(context.Context, string) (string, bool) { return "", false }
+	records = serve(t, "DELETE", "/profiles/{profileId}", "/profiles/p-1", ProfileDelete, authenticated(ok))
+	require.Len(t, records, 1)
+	assert.Equal(t, map[string]any{"handle": "carbon.super"}, records[0]["org"],
+		"an organization with no known ID keeps the handle")
+}
+
+func TestDisabledAuditSkipsTheOrganizationLookup(t *testing.T) {
+	var out bytes.Buffer
+	defer captureOutput(&out)()
+	current.mu.Lock()
+	current.enabled = false
+	current.mu.Unlock()
+	lookups := 0
+	previous := OrgIDOf
+	OrgIDOf = func(context.Context, string) (string, bool) {
+		lookups++
+		return "7d2c1b0a-4e5f-4a3b-9c8d-6e1f0a2b3c4d", true
+	}
+	defer func() { OrgIDOf = previous }()
+
+	Log(context.Background(), Entry{Event: ProfileMerge, Outcome: Succeeded(), OrgHandle: "carbon.super"})
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	handler := Wrap(ProfileDelete, authenticated(ok))
+	handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/profiles/p-1", nil))
+
+	assert.Zero(t, lookups)
+	assert.Empty(t, out.String())
 }

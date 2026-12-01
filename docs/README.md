@@ -15,8 +15,8 @@ Identity Server.
    empty; set at least these two before the first start:
 
    ```bash
-   unzip cdd-linux-amd64-<version>.zip
-   cd cdd-linux-amd64-<version>
+   unzip choreo-cdd-linux-amd64-<version>.zip
+   cd choreo-cdd-<version>
    openssl rand -base64 32   # the value for SERVICE_CREDENTIALS_ENCRYPTION_KEY
    vi repository/conf/secrets.env
    bin/start.sh        # bin\start.bat on Windows
@@ -68,7 +68,8 @@ covers configuration, certificates, secrets and running CDD as a service.
 | [Installation](guides/on-prem-installation.md) | Installing, configuring and running CDD beside an Identity Server |
 | [Searching Profiles](guides/searching-profiles.md) | Exact, fuzzy and hybrid search over an organization's profiles |
 | [Reviewing Matches](guides/reviewing-matches.md) | The review queue: approving or rejecting the merges CDD holds back for a person |
-| [Local Development Setup](guides/local-development.md) | Running CDD with an Identity Server locally, from source |
+| [Local Development Setup](guides/local-development.md) | Running CDD from source beside a local Identity Server |
+| [Debugging](guides/debugging.md) | Running a pack under Delve with `start.sh --debug <port>`, and attaching VS Code, GoLand or `dlv` |
 | [IS Sync](guides/is-sync.md) | Identity Server event integration — user lifecycle and session events |
 | [Schema Sync](guides/schema-sync.md) | Keeping CDD schema aligned with IS claim changes |
 | [Service Credentials](guides/service-credentials.md) | Where the credentials CDD calls the Identity Server management APIs with come from, one pair per organization |

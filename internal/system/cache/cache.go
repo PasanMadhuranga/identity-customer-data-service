@@ -1,5 +1,5 @@
 /*
- * Copyright (c) (2025-2026), Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -16,136 +16,88 @@
  * under the License.
  */
 
-// Package cache provides an in-memory cache with a time-to-live.
+// Package cache provides the named caches of CDS.
 package cache
 
 import (
-	"fmt"
-	"sync"
-	"time"
+	"context"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
-// CacheItem is a cached value and the time it expires.
-type CacheItem struct {
-	Value      interface{}
-	Expiration time.Time
+// CacheInterface is the interface of a cache and of each cache type.
+type CacheInterface[T any] interface {
+	GetName() string
+	Get(ctx context.Context, key CacheKey) (T, bool)
+	Set(ctx context.Context, key CacheKey, value T) error
+	Delete(ctx context.Context, key CacheKey) error
+	Clear(ctx context.Context) error
+	IsEnabled() bool
 }
 
-// Cache is an in-memory key-value store that gives every entry the same TTL. It is safe for
-// concurrent use.
-type Cache struct {
-	items map[string]CacheItem
-	mutex sync.RWMutex
-	ttl   time.Duration
-	// sweepAt is the entry count that triggers a sweep of expired items on the next Set.
-	// It rises with the cache so a genuinely large working set is not swept on every write.
-	sweepAt int
+// Cache is the named cache that callers use. It does nothing when it is disabled.
+type Cache[T any] struct {
+	enabled   bool
+	cacheName string
+	cacheImpl CacheInterface[T]
 }
 
-// initialSweepThreshold is the entry count at which a cache first sweeps expired items.
-const initialSweepThreshold = 1024
-
-// NewCache creates a new cache with a TTL (time-to-live)
-func NewCache(defaultTTL time.Duration) *Cache {
-	return &Cache{
-		items:   make(map[string]CacheItem),
-		ttl:     defaultTTL,
-		sweepAt: initialSweepThreshold,
-	}
+// Disabled returns a cache that keeps nothing.
+func Disabled[T any](name string) CacheInterface[T] {
+	return &Cache[T]{cacheName: name, cacheImpl: newDisabledInMemoryCache[T](name)}
 }
 
-// Set adds an item to the cache
-func (c *Cache) Set(key string, value interface{}) {
-	logger := log.GetLogger()
-	logger.Debug(fmt.Sprint("Setting cache for key: ", key))
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	expiration := time.Now().Add(c.ttl)
-	c.items[key] = CacheItem{
-		Value:      value,
-		Expiration: expiration,
-	}
-
-	// An expired entry is invisible to Get but still occupies the map, so a cache keyed by
-	// something high-cardinality — an email address, say — would otherwise grow for the
-	// life of the process and never shrink. Sweeping on a size trigger keeps that bounded
-	// without a background goroutine that would outlive the cache.
-	if len(c.items) >= c.sweepAt {
-		c.sweepExpiredLocked()
-	}
+// GetName returns the name of the cache.
+func (c *Cache[T]) GetName() string {
+	return c.cacheName
 }
 
-// sweepExpiredLocked drops every expired entry. The caller must hold the write lock.
-func (c *Cache) sweepExpiredLocked() {
-	now := time.Now()
-	for key, item := range c.items {
-		if now.After(item.Expiration) {
-			delete(c.items, key)
+// IsEnabled reports whether the cache is used.
+func (c *Cache[T]) IsEnabled() bool {
+	return c.enabled
+}
+
+func (c *Cache[T]) active() bool {
+	return c.enabled && c.cacheImpl.IsEnabled()
+}
+
+// Get returns the value of the key, and false when there is no live entry.
+func (c *Cache[T]) Get(ctx context.Context, key CacheKey) (T, bool) {
+	if c.active() {
+		if value, found := c.cacheImpl.Get(ctx, key); found {
+			return value, true
 		}
 	}
-
-	// If sweeping freed little, the live set really is this large; raise the bar so the
-	// next sweep is not attempted on every subsequent write.
-	if next := len(c.items) * 2; next > c.sweepAt {
-		c.sweepAt = next
-	} else if initialSweepThreshold > c.sweepAt {
-		c.sweepAt = initialSweepThreshold
-	}
+	var zero T
+	return zero, false
 }
 
-// Get retrieves an item from the cache
-func (c *Cache) Get(key string) (interface{}, bool) {
-	logger := log.GetLogger()
-	logger.Debug(fmt.Sprint("Getting cache for key: ", key))
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-
-	item, found := c.items[key]
-	if !found {
-		logger.Debug(fmt.Sprint("Cache not found for key: ", key))
-		return nil, false
-	}
-	// Check if expired
-	if time.Now().After(item.Expiration) {
-		logger.Debug(fmt.Sprint("Cache expired for key: ", key))
-		c.mutex.RUnlock()
-		c.mutex.Lock()
-		// Re-check: another writer may have refreshed the entry while the lock was handed over.
-		if current, stillThere := c.items[key]; stillThere && time.Now().After(current.Expiration) {
-			delete(c.items, key)
+// Set stores the value of the key. It logs a failure and returns nil.
+func (c *Cache[T]) Set(ctx context.Context, key CacheKey, value T) error {
+	if c.active() {
+		if err := c.cacheImpl.Set(ctx, key, value); err != nil {
+			log.GetLogger().Warn("Failed to set a cache entry.", log.String("cache", c.cacheName), log.Error(err))
 		}
-		c.mutex.Unlock()
-		c.mutex.RLock()
-		return nil, false
 	}
-
-	return item.Value, true
+	return nil
 }
 
-// Len reports how many entries the cache currently holds, expired ones included.
-func (c *Cache) Len() int {
-	c.mutex.RLock()
-	defer c.mutex.RUnlock()
-	return len(c.items)
+// Delete removes the entry of the key. It logs a failure and returns nil.
+func (c *Cache[T]) Delete(ctx context.Context, key CacheKey) error {
+	if c.active() {
+		if err := c.cacheImpl.Delete(ctx, key); err != nil {
+			log.GetLogger().Warn("Failed to delete a cache entry.", log.String("cache", c.cacheName), log.Error(err))
+		}
+	}
+	return nil
 }
 
-// Delete removes an item from the cache
-func (c *Cache) Delete(key string) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	delete(c.items, key)
-}
-
-// Clear removes every entry. Used where a write invalidates a whole cached namespace and
-// threading the affected keys through the write path would cost more than re-reading.
-func (c *Cache) Clear() {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	c.items = make(map[string]CacheItem)
-	c.sweepAt = initialSweepThreshold
+// Clear removes every entry. It logs a failure and returns nil.
+func (c *Cache[T]) Clear(ctx context.Context) error {
+	if c.active() {
+		if err := c.cacheImpl.Clear(ctx); err != nil {
+			log.GetLogger().Warn("Failed to clear a cache.", log.String("cache", c.cacheName), log.Error(err))
+		}
+	}
+	return nil
 }

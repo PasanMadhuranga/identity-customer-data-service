@@ -105,9 +105,8 @@ type orgRef struct {
 }
 
 type actorRef struct {
-	Type     string `json:"type"`
-	ID       string `json:"id,omitempty"`
-	ClientID string `json:"client_id,omitempty"`
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
 }
 
 type targetRef struct {

@@ -144,7 +144,7 @@ Each audit record is one JSON line.
   "action": "update",
   "correlation_id": "8fa8f0b5-263d-4876-9480-8b4666cd20c0",
   "org": { "handle": "carbon.super" },
-  "actor": { "type": "user", "id": "a91904ff-155a-4f34-ab93-99b6cf0c818a", "client_id": "CONSOLE" },
+  "actor": { "type": "user", "id": "a91904ff-155a-4f34-ab93-99b6cf0c818a" },
   "target": { "type": "profile", "id": "3f6c2a1e-5d0b-4f0e-8a51-0c8f1f1d2b77" },
   "outcome": { "result": "succeeded", "status": 200 }
 }
@@ -159,7 +159,6 @@ Each audit record is one JSON line.
 | `org` | Organization of the request: `handle`, and `id` for a sub organization path or a worker operation. |
 | `actor.type` | `user`, `application`, `service` (the deployment credentials), `system` (CDD itself), `anonymous` |
 | `actor.id` | Token subject (`user`), client ID (`application`), `admin_credentials` (`service`), or `cds` (`system`). Absent for `anonymous`, and for a `user` whose token has no subject. Never a user name. |
-| `actor.client_id` | Only for a `user` actor: the OAuth client (application) that the user acted through. |
 | `target` | Resource type, and the resource ID when the operation has one target. |
 | `outcome.result` | `succeeded`, `denied` (authentication or authorization refused it), `failed` |
 | `outcome.reason` | Stable code: `unauthenticated`, `forbidden`, the CDD error code of the response, `client_error`, or `server_error`. Absent on success. |

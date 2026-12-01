@@ -54,8 +54,6 @@ type Actor struct {
 	Type string
 	// ID identifies the principal. It is empty for an anonymous actor.
 	ID string
-	// ClientID is the OAuth client that the principal used, when one is known.
-	ClientID string
 }
 
 // Info holds the facts of one request. All methods are safe on a nil Info and safe for concurrent

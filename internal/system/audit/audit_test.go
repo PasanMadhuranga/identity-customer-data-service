@@ -77,7 +77,7 @@ func authenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		info := reqctx.From(r.Context())
 		info.SetOrg("carbon.super", "")
-		info.SetActor(reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1", ClientID: "console"})
+		info.SetActor(reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1"})
 		next(w, r)
 	}
 }
@@ -96,7 +96,7 @@ func TestWrapRecordsSucceededWrite(t *testing.T) {
 	assert.Equal(t, "delete", record["action"])
 	assert.Equal(t, "corr-1", record["correlation_id"])
 	assert.Equal(t, map[string]any{"handle": "carbon.super"}, record["org"])
-	assert.Equal(t, map[string]any{"type": "user", "id": "user-1", "client_id": "console"}, record["actor"])
+	assert.Equal(t, map[string]any{"type": "user", "id": "user-1"}, record["actor"])
 	assert.Equal(t, map[string]any{"type": "profile", "id": "p-1"}, record["target"])
 	assert.Equal(t, map[string]any{"result": "succeeded", "status": float64(204)}, record["outcome"])
 	assert.Equal(t, "test-agent", record["client"].(map[string]any)["user_agent"])

@@ -34,7 +34,7 @@ func TestActorOf(t *testing.T) {
 	}{
 		{"user token",
 			map[string]interface{}{"sub": "user-1", "client_id": "console", "aut": "APPLICATION_USER"},
-			reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1", ClientID: "console"}},
+			reqctx.Actor{Type: reqctx.ActorUser, ID: "user-1"}},
 		{"application token",
 			map[string]interface{}{"sub": "user-of-app", "client_id": "app-1", "aut": "APPLICATION"},
 			reqctx.Actor{Type: reqctx.ActorApplication, ID: "app-1"}},
@@ -43,7 +43,7 @@ func TestActorOf(t *testing.T) {
 			reqctx.Actor{Type: reqctx.ActorApplication, ID: "app-1"}},
 		{"introspection response with a username only",
 			map[string]interface{}{"username": "alice@example.com", "client_id": "console"},
-			reqctx.Actor{Type: reqctx.ActorUser, ClientID: "console"}},
+			reqctx.Actor{Type: reqctx.ActorUser}},
 		{"introspection response with the client as the username",
 			map[string]interface{}{"username": "app-1", "client_id": "app-1"},
 			reqctx.Actor{Type: reqctx.ActorApplication, ID: "app-1"}},

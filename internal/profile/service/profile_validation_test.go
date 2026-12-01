@@ -291,6 +291,51 @@ func TestValidateProfileAgainstSchemaChecksEveryValueOnCreate(t *testing.T) {
 	assert.Contains(t, clientError.Description, "not defined in schema")
 }
 
+func TestValidateProfileAgainstSchemaSkipsUnchangedStoredSubValuesOnUpdate(t *testing.T) {
+	require.NoError(t, log.Init("ERROR"))
+	schema := testSchema()
+	traits := make([]schemaModel.ProfileSchemaAttribute, 0, len(schema.Traits))
+	for _, attr := range schema.Traits {
+		switch attr.AttributeName {
+		case "traits.address.zip":
+			continue
+		case "traits.address":
+			attr.SubAttributes = []schemaModel.SubAttribute{{AttributeID: "city", AttributeName: "traits.address.city"}}
+		}
+		traits = append(traits, attr)
+	}
+	schema.Traits = traits
+	withZip := map[string]interface{}{"city": "Colombo", "zip": float64(100)}
+
+	tests := []struct {
+		name   string
+		stored map[string]interface{}
+		value  map[string]interface{}
+		fails  bool
+	}{
+		{"another sub-attribute changed, the removed one left as stored",
+			withZip, map[string]interface{}{"city": "Kandy", "zip": float64(100)}, false},
+		{"the removed sub-attribute changed",
+			withZip, map[string]interface{}{"city": "Kandy", "zip": float64(200)}, true},
+		{"the removed sub-attribute sent where none was stored",
+			map[string]interface{}{"city": "Colombo"}, map[string]interface{}{"city": "Kandy", "zip": float64(100)}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := profileModel.Profile{Traits: map[string]interface{}{"address": tc.stored}}
+			err := ValidateProfileAgainstSchema(profileModel.ProfileRequest{
+				Traits: map[string]interface{}{"address": tc.value}}, existing, schema, true)
+
+			if tc.fails {
+				clientError := requireProfileClientError(t, err)
+				assert.Contains(t, clientError.Description, "not defined in schema")
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestValuesEqualForMutabilityTreatsEqualNumbersAsEqual(t *testing.T) {
 	assert.True(t, valuesEqualForMutability(1, int64(1)))
 	assert.True(t, valuesEqualForMutability(int32(2), 2))

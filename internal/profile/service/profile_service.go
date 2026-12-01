@@ -481,6 +481,9 @@ func validateComplexObject(
 	}
 
 	for childKey, childVal := range objVal {
+		if isUpdate && storedUnchanged(existingObj, childKey, childVal) {
+			continue
+		}
 		childAttr, ok := subAttrSchema[childKey]
 		if !ok {
 			return errors2.NewClientError(errors2.ErrorMessage{

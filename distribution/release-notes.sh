@@ -122,7 +122,7 @@ with \`openssl rand -base64 32\`, and \`AUTH_SERVER_ADMIN_PASSWORD\`, the
 
 \`\`\`bash
 unzip $PRODUCT-linux-amd64-$PACK_VERSION.zip -d /opt
-cd /opt/$PRODUCT-linux-amd64-$PACK_VERSION
+cd /opt/$PRODUCT-$PACK_VERSION
 vi repository/conf/secrets.env
 bin/start.sh
 \`\`\`
@@ -134,7 +134,7 @@ browser and extracted in Finder, macOS blocks it as coming from an unidentified
 developer. Clear the quarantine flag once, after extracting:
 
 \`\`\`bash
-xattr -dr com.apple.quarantine $PRODUCT-darwin-arm64-$PACK_VERSION
+xattr -dr com.apple.quarantine $PRODUCT-$PACK_VERSION
 \`\`\`
 
 Then switch CDD on in the Identity Server's \`deployment.toml\` and restart it:

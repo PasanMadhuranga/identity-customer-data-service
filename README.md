@@ -345,7 +345,7 @@ when all you want is a compile check.
 
 ```bash
 unzip target/dist/cdd-linux-amd64-<version>.zip -d /opt
-cd /opt/cdd-linux-amd64-<version>
+cd /opt/cdd-<version>
 
 bin/start.sh     # runs in the foreground; Ctrl+C stops it
 ```

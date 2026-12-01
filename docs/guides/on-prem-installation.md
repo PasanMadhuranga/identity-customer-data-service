@@ -16,7 +16,7 @@ the installation; there is nothing to run to complete it.
 
 ```bash
 unzip cdd-linux-amd64-1.2.0.zip -d /opt
-cd /opt/cdd-linux-amd64-1.2.0
+cd /opt/cdd-1.2.0
 
 # Review the licence and required notices.
 less LICENSE.txt
@@ -33,7 +33,7 @@ browser and extracted in Finder, macOS blocks it as coming from an unidentified
 developer. Clear the quarantine flag once, after extracting:
 
 ```bash
-xattr -dr com.apple.quarantine cdd-darwin-arm64-1.2.0
+xattr -dr com.apple.quarantine cdd-1.2.0
 ```
 
 A pack is extracted onto a machine where nothing else has been installed, so
@@ -127,7 +127,9 @@ the server's startup.
 
 Running it as a service is left to whatever already runs services, each of
 which wants exactly this — one process in the foreground, its logs on standard
-output, and a signal to end it. With systemd:
+output, and a signal to end it. The example points at `/opt/cdd`, a link to
+the installed release (`ln -sfn /opt/cdd-1.2.0 /opt/cdd`), so an upgrade only
+moves the link. With systemd:
 
 ```ini
 [Unit]

@@ -29,8 +29,8 @@ DISTRIBUTION_SRC=distribution
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
 # Product name as registered with the update service. It names the packed
-# binary (<PACK>/$(PRODUCT_NAME)), the pack directory, its zip and the product
-# identity in <PACK>/updates/product.txt.
+# binary (<PACK>/bin/$(PRODUCT_NAME)), the pack directory, its zip and the
+# product identity in <PACK>/updates/product.txt.
 PRODUCT_NAME ?= cdd
 
 # Variable constants.
@@ -153,7 +153,13 @@ dist: clean-dist
 
 # Stage and zip one platform pack. Not meant to be called directly.
 #
-# Pack layout:
+# The zip and the product identity name the platform
+# ($(PRODUCT_NAME)-<os>-<arch>-<version>); the directory inside the zip does
+# not ($(PRODUCT_NAME)-<version>), so the install path is the same on every
+# platform. Each platform is staged in its own directory, as they share that
+# name.
+#
+# Pack layout, under $(PRODUCT_NAME)-<version>/:
 #   bin/$(PRODUCT_NAME)              the runtime ($(PRODUCT_NAME).exe on Windows)
 #   bin/start.sh                     runs it in the foreground (start.bat on Windows)
 #   repository/conf/                 deployment.yaml, and secrets.env with every value empty,
@@ -172,11 +178,13 @@ _dist_one:
 	@set -e; \
 	os=$(DIST_OS); arch=$(DIST_ARCH); \
 	pack=$(PRODUCT_NAME)-$$os-$$arch-$(PACK_VERSION); \
-	stage=$(DIST_DIR)/$$pack; \
+	root=$(PRODUCT_NAME)-$(PACK_VERSION); \
+	work=.stage-$$pack; \
+	stage=$(DIST_DIR)/$$work/$$root; \
 	exe=$(PRODUCT_NAME); launcher=start.sh; \
 	if [ "$$os" = windows ]; then exe=$(PRODUCT_NAME).exe; launcher=start.bat; fi; \
 	echo "Building $$pack..."; \
-	rm -rf $$stage; \
+	rm -rf $(DIST_DIR)/$$work; \
 	mkdir -p $$stage/bin $$stage/updates \
 		$$stage/repository/database $$stage/repository/dbscripts $$stage/repository/resources/security; \
 	CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -o $$stage/bin/$$exe ./cmd/cdd; \
@@ -191,8 +199,8 @@ _dist_one:
 	install -m 755 $(DISTRIBUTION_SRC)/pack/$$launcher $$stage/bin/; \
 	printf '%s\n' "$$pack" > $$stage/updates/product.txt; \
 	find $$stage -name '.DS_Store' -delete; \
-	cd $(DIST_DIR) && COPYFILE_DISABLE=1 zip -rq $$pack.zip $$pack -x '**/.DS_Store' -x '**/__MACOSX/**'; \
-	rm -rf $$pack; \
+	cd $(DIST_DIR)/$$work && COPYFILE_DISABLE=1 zip -rq ../$$pack.zip $$root -x '**/.DS_Store' -x '**/__MACOSX/**'; \
+	cd .. && rm -rf $$work; \
 	shasum -a 256 $$pack.zip > $$pack.zip.sha256; \
 	if command -v md5sum >/dev/null 2>&1; then md5sum $$pack.zip > $$pack.zip.md5; else md5 -r $$pack.zip > $$pack.zip.md5; fi; \
 	echo "  -> $(DIST_DIR)/$$pack.zip"

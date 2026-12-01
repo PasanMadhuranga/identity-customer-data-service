@@ -16,7 +16,7 @@ Identity Server.
 
    ```bash
    unzip cdd-linux-amd64-<version>.zip
-   cd cdd-linux-amd64-<version>
+   cd cdd-<version>
    openssl rand -base64 32   # the value for SERVICE_CREDENTIALS_ENCRYPTION_KEY
    vi repository/conf/secrets.env
    bin/start.sh        # bin\start.bat on Windows

@@ -55,7 +55,8 @@ func Available(ctx context.Context) bool {
 		return false
 	}
 	availability.checkedAt = now
-	if _, err := run(ctx, scripts.ProbeAttributePurgeTasks, ""); err != nil {
+	results, err := run(ctx, scripts.ProbeAttributePurgeTasks)
+	if err != nil || len(results) == 0 || !present(results[0]["present"]) {
 		if !availability.warned {
 			log.GetLogger().Warn("The attribute_purge_tasks table is missing, so the values of deleted schema "+
 				"attributes stay on the profiles. Create it from the dbscripts of this release.", log.Error(err))
@@ -73,4 +74,21 @@ func ResetAvailabilityForTest() {
 	defer availability.mu.Unlock()
 	availability.available, availability.warned = false, false
 	availability.checkedAt = time.Time{}
+}
+
+// present reads the probe's answer, which is a boolean on PostgreSQL and a number elsewhere.
+func present(value interface{}) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case int64:
+		return v > 0
+	case float64:
+		return v > 0
+	case []byte:
+		return string(v) != "0" && string(v) != "" && string(v) != "false"
+	case string:
+		return v != "0" && v != "" && v != "false"
+	}
+	return false
 }

@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
@@ -47,18 +48,47 @@ type Batch struct {
 // The rows are read without a lock, and each one that holds a value is written again in a transaction of its
 // own, under the reference lock that the writes and merges of the profile take, so that the purge never
 // overwrites a change made meanwhile.
+//
+// Each of those transactions also locks the task and reads its attributes again, so that a cancel stops the
+// purge at the next profile: the cancel waits for the profile in progress, and no profile loses a value once
+// the cancel has committed. It then returns ErrTaskStopped.
 func PurgeBatch(ctx context.Context, task Task, orgID string, names []string, after string,
 	limit int) (Batch, error) {
-	paths := pathsOf(task.Scope, names)
 	if task.Scope == constants.ApplicationData {
-		return purgeApplicationData(ctx, orgID, task.ApplicationIdentifier, paths, after, limit)
+		return purgeApplicationData(ctx, task, orgID, names, after, limit)
 	}
-	return purgeProfiles(ctx, orgID, task.Scope, paths, after, limit)
+	return purgeProfiles(ctx, task, orgID, names, after, limit)
 }
 
-func purgeProfiles(ctx context.Context, orgID, scope string, paths [][]string, after string,
+// ErrTaskStopped says the task was cancelled, or lost the attributes being purged, while a batch ran.
+var ErrTaskStopped = errors.New("the purge task was cancelled")
+
+// liveNames locks the task in the transaction of ctx and returns the attributes of names it still purges. It
+// returns ErrTaskStopped when none is left.
+func liveNames(ctx context.Context, taskID string, names []string) ([]string, error) {
+	task, err := lock(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task == nil {
+		return nil, ErrTaskStopped
+	}
+	live := make([]string, 0, len(names))
+	for _, name := range names {
+		if slices.Contains(task.AttributeNames, name) {
+			live = append(live, name)
+		}
+	}
+	if len(live) == 0 {
+		return nil, ErrTaskStopped
+	}
+	return live, nil
+}
+
+func purgeProfiles(ctx context.Context, task Task, orgID string, names []string, after string,
 	limit int) (Batch, error) {
 	var batch Batch
+	scope, paths := task.Scope, pathsOf(task.Scope, names)
 	results, err := run(ctx, scripts.ListProfilesForAttributePurge, orgID, after, limit)
 	if err != nil {
 		return batch, fmt.Errorf("list the profiles of organization %s to purge: %w", orgID, err)
@@ -73,7 +103,7 @@ func purgeProfiles(ctx context.Context, orgID, scope string, paths [][]string, a
 		if !holdsAny(values, paths) {
 			continue
 		}
-		changed, err := purgeProfile(ctx, orgID, profileID, scope, paths)
+		changed, err := purgeProfile(ctx, task, orgID, profileID, names)
 		if err != nil {
 			return batch, err
 		}
@@ -84,13 +114,19 @@ func purgeProfiles(ctx context.Context, orgID, scope string, paths [][]string, a
 	return batch, nil
 }
 
-// purgeProfile removes the values from one profile under its reference lock.
-func purgeProfile(ctx context.Context, orgID, profileID, scope string, paths [][]string) (bool, error) {
+// purgeProfile removes the values from one profile under its reference lock, if the task still purges them.
+func purgeProfile(ctx context.Context, task Task, orgID, profileID string, names []string) (bool, error) {
+	scope := task.Scope
 	changed := false
 	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
 		if err := lockReference(txCtx, orgID, profileID); err != nil {
 			return err
 		}
+		live, err := liveNames(txCtx, task.TaskID, names)
+		if err != nil {
+			return err
+		}
+		paths := pathsOf(scope, live)
 		results, err := run(txCtx, scripts.GetProfileAttributesForPurge, profileID, orgID)
 		if err != nil || len(results) == 0 {
 			return err
@@ -115,22 +151,38 @@ func purgeProfile(ctx context.Context, orgID, profileID, scope string, paths [][
 		identityJSON, _ := json.Marshal(identity)
 		return exec(txCtx, scripts.UpdateProfileAttributesForPurge, traitsJSON, identityJSON, profileID, orgID)
 	})
-	if err != nil {
-		return false, fmt.Errorf("purge profile %s: %w", profileID, err)
+	if err != nil && !errors.Is(err, ErrTaskStopped) {
+		err = fmt.Errorf("purge profile %s: %w", profileID, err)
 	}
-	return changed, nil
+	return changed, err
 }
 
-func purgeApplicationData(ctx context.Context, orgID, appID string, paths [][]string, after string,
+func purgeApplicationData(ctx context.Context, task Task, orgID string, names []string, after string,
 	limit int) (Batch, error) {
 	var batch Batch
-	results, err := run(ctx, scripts.ListApplicationDataForAttributePurge, orgID, appID, after, limit)
+	appID, paths := task.ApplicationIdentifier, pathsOf(task.Scope, names)
+	results, err := run(ctx, scripts.ListProfileIDsForAttributePurge, orgID, after, limit)
 	if err != nil {
-		return batch, fmt.Errorf("list the application data of organization %s to purge: %w", orgID, err)
+		return batch, fmt.Errorf("list the profiles of organization %s to purge: %w", orgID, err)
 	}
-	for _, row := range results {
+	if len(results) == 0 {
+		return batch, nil
+	}
+	args := make([]interface{}, 0, len(results)+1)
+	args = append(args, appID)
+	placeholders := make([]string, 0, len(results))
+	for i, row := range results {
 		profileID := rows.String(row, "profile_id")
 		batch.ProfileIDs = append(batch.ProfileIDs, profileID)
+		args = append(args, profileID)
+		placeholders = append(placeholders, fmt.Sprintf("$%d", i+2))
+	}
+	appData, err := run(ctx, scripts.ListApplicationDataForAttributePurge.Format(strings.Join(placeholders, ",")),
+		args...)
+	if err != nil {
+		return batch, fmt.Errorf("read the application data of organization %s to purge: %w", orgID, err)
+	}
+	for _, row := range appData {
 		data, err := decodeAppData(row)
 		if err != nil {
 			return batch, err
@@ -138,7 +190,7 @@ func purgeApplicationData(ctx context.Context, orgID, appID string, paths [][]st
 		if !holdsAny(data, paths) {
 			continue
 		}
-		changed, err := purgeAppDatum(ctx, orgID, profileID, appID, paths)
+		changed, err := purgeAppDatum(ctx, task, orgID, rows.String(row, "profile_id"), names)
 		if err != nil {
 			return batch, err
 		}
@@ -150,13 +202,19 @@ func purgeApplicationData(ctx context.Context, orgID, appID string, paths [][]st
 }
 
 // purgeAppDatum removes the values from the application data of one application of one profile, under the
-// reference lock of the profile.
-func purgeAppDatum(ctx context.Context, orgID, profileID, appID string, paths [][]string) (bool, error) {
+// reference lock of the profile, if the task still purges them.
+func purgeAppDatum(ctx context.Context, task Task, orgID, profileID string, names []string) (bool, error) {
+	appID := task.ApplicationIdentifier
 	changed := false
 	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
 		if err := lockReference(txCtx, orgID, profileID); err != nil {
 			return err
 		}
+		live, err := liveNames(txCtx, task.TaskID, names)
+		if err != nil {
+			return err
+		}
+		paths := pathsOf(task.Scope, live)
 		results, err := run(txCtx, scripts.GetApplicationDataForPurge, profileID, appID)
 		if err != nil || len(results) == 0 {
 			return err
@@ -173,10 +231,10 @@ func purgeAppDatum(ctx context.Context, orgID, profileID, appID string, paths []
 		storedJSON, _ := json.Marshal(stored)
 		return exec(txCtx, scripts.UpdateApplicationDataForPurge, storedJSON, profileID, appID)
 	})
-	if err != nil {
-		return false, fmt.Errorf("purge the application data of profile %s: %w", profileID, err)
+	if err != nil && !errors.Is(err, ErrTaskStopped) {
+		err = fmt.Errorf("purge the application data of profile %s: %w", profileID, err)
 	}
-	return changed, nil
+	return changed, err
 }
 
 // appSpecificData is the key that holds the attributes in a stored application data row.

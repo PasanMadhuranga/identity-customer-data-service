@@ -897,3 +897,93 @@ var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
 				     profile_id_2 = CASE WHEN profile_id_2 = $2 THEN $3 ELSE profile_id_2 END
 				 WHERE org_id = $1 AND ($2 IN (profile_id_1, profile_id_2))
 				   AND profile_id_1 != $3 AND profile_id_2 != $3`)
+
+// The statements of the attribute purge: the tasks that record the values of deleted schema attributes still
+// stored on profiles, and the walk that removes them.
+
+const attributePurgeTaskColumns = `task_id, org_id, primary_org_id, scope, application_identifier, attribute_names,
+	cursor_org_id, cursor_profile_id, lease_owner, lease_until, created_at`
+
+// InsertAttributePurgeTask records the attributes of a scope whose values are to be removed.
+var InsertAttributePurgeTask = newQuery("CDS-APG-01",
+	`INSERT INTO attribute_purge_tasks (task_id, org_id, primary_org_id, scope, application_identifier,
+	attribute_names, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`)
+
+// GetAttributePurgeTasksOfPrimaryOrg returns the tasks of every organization under a primary organization.
+var GetAttributePurgeTasksOfPrimaryOrg = newQuery("CDS-APG-02",
+	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE primary_org_id = $1 ORDER BY created_at`)
+
+// GetAttributePurgeTasks returns every task. The table holds a row only while a purge is pending, so it is small.
+var GetAttributePurgeTasks = newQuery("CDS-APG-03",
+	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks ORDER BY created_at`)
+
+// LockAttributePurgeTask locks a task until the transaction ends, so that one node at a time takes or renews
+// its lease. The inbuilt database takes its write lock when the transaction begins, so it needs no row lock.
+var LockAttributePurgeTask = newQuery("CDS-APG-04",
+	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE task_id = $1 FOR UPDATE`,
+	`SELECT `+attributePurgeTaskColumns+` FROM attribute_purge_tasks WHERE task_id = $1`)
+
+// UpdateAttributePurgeTaskProgress sets the lease and the cursor of a task.
+var UpdateAttributePurgeTaskProgress = newQuery("CDS-APG-05",
+	`UPDATE attribute_purge_tasks SET lease_owner = $1, lease_until = $2, cursor_org_id = $3,
+	cursor_profile_id = $4 WHERE task_id = $5`)
+
+// DeleteAttributePurgeTask removes a task that is done or cancelled.
+var DeleteAttributePurgeTask = newQuery("CDS-APG-06",
+	`DELETE FROM attribute_purge_tasks WHERE task_id = $1`)
+
+// UpdateAttributePurgeTaskNames sets the attributes of a task, when some of them are cancelled.
+var UpdateAttributePurgeTaskNames = newQuery("CDS-APG-07",
+	`UPDATE attribute_purge_tasks SET attribute_names = $1 WHERE task_id = $2`)
+
+// ListProfilesForAttributePurge returns up to $3 profiles of org $1 after profile $2, in profile ID order. Merged
+// profiles are included: their rows hold values too.
+var ListProfilesForAttributePurge = newQuery("CDS-APG-08",
+	`SELECT profile_id, traits, identity_attributes FROM profiles
+	WHERE org_id = $1 AND profile_id > $2
+	ORDER BY profile_id
+	LIMIT $3`)
+
+// ListProfileIDsForAttributePurge returns up to $3 profile IDs of org $1 after profile $2, in profile ID order.
+// The purge of application data walks the profiles with it, and reads the application data of each batch by ID.
+var ListProfileIDsForAttributePurge = newQuery("CDS-APG-16",
+	`SELECT profile_id FROM profiles
+	WHERE org_id = $1 AND profile_id > $2
+	ORDER BY profile_id
+	LIMIT $3`)
+
+// ListApplicationDataForAttributePurge returns the application data of application $1 of the profiles in the IN
+// list %s. A join of the two tables ordered by profile ID made PostgreSQL read the profiles from the start on
+// every batch.
+var ListApplicationDataForAttributePurge = newQuery("CDS-APG-09",
+	`SELECT profile_id, application_data FROM application_data WHERE app_id = $1 AND profile_id IN (%s)`)
+
+// GetProfileAttributesForPurge reads the attributes of one profile, after its reference is locked.
+var GetProfileAttributesForPurge = newQuery("CDS-APG-10",
+	`SELECT traits, identity_attributes FROM profiles WHERE profile_id = $1 AND org_id = $2`)
+
+// UpdateProfileAttributesForPurge writes back the attributes of one profile without the purged values. The update
+// time is kept: the profile did not change for its users.
+var UpdateProfileAttributesForPurge = newQuery("CDS-APG-11",
+	`UPDATE profiles SET traits = $1, identity_attributes = $2 WHERE profile_id = $3 AND org_id = $4`)
+
+// GetApplicationDataForPurge reads the application data of one application of one profile.
+var GetApplicationDataForPurge = newQuery("CDS-APG-12",
+	`SELECT application_data FROM application_data WHERE profile_id = $1 AND app_id = $2`)
+
+// UpdateApplicationDataForPurge writes back the application data of one application without the purged values.
+var UpdateApplicationDataForPurge = newQuery("CDS-APG-13",
+	`UPDATE application_data SET application_data = $1 WHERE profile_id = $2 AND app_id = $3`)
+
+// GetStaleIdentityClaimNames returns the names of the identity attributes the identity server no longer reports,
+// before they are deleted. The %s is the NOT IN list.
+var GetStaleIdentityClaimNames = newQuery("CDS-APG-14",
+	`SELECT attribute_name FROM profile_schema WHERE org_id = $1 AND scope = 'identity_attributes'
+	AND attribute_id NOT IN (%s)`)
+
+// ProbeAttributePurgeTasks reports, in present, whether the task table exists, as a database created before the
+// table was added does not. It asks the catalog rather than the table, so a missing table is not logged as an
+// error by the database.
+var ProbeAttributePurgeTasks = newQuery("CDS-APG-15",
+	`SELECT to_regclass('attribute_purge_tasks') IS NOT NULL AS present`,
+	`SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = 'attribute_purge_tasks'`)

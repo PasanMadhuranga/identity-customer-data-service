@@ -194,4 +194,6 @@ var mysqlStatements = map[string]string{
 			client_id = VALUES(client_id),
 			client_secret = VALUES(client_secret),
 			key_id = VALUES(key_id)`,
+	"CDS-APG-15": `SELECT COUNT(*) AS present FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND table_name = 'attribute_purge_tasks'`,
 }

@@ -20,6 +20,7 @@ package workers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
+	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
@@ -49,6 +51,8 @@ const (
 	attributePurgeBatchSize = 500
 	// attributePurgePause is the pause between two steps, so that a purge never crowds out other work.
 	attributePurgePause = 50 * time.Millisecond
+	// attributePurgeProgressEvery is how many profiles a purge reads between two progress logs.
+	attributePurgeProgressEvery = 100000
 )
 
 var attributePurgeWorker struct {
@@ -206,10 +210,17 @@ func (r *attributePurgeRunner) runTask(ctx context.Context, taskID string, orgs 
 		return
 	}
 	task := *claimed
-	logger.Info(fmt.Sprintf("Removing the values of %v from the profiles of %d organizations",
-		task.AttributeNames, len(orgs)))
+	started := time.Now()
+	logger.Info(fmt.Sprintf("Attribute purge %s started: removing the values of %v from the profiles of %d "+
+		"organizations, from organization %q profile %q", task.TaskID, task.AttributeNames, len(orgs),
+		task.CursorOrgID, task.CursorProfileID))
 
 	changed := 0
+	stopped := func() {
+		logger.Info(fmt.Sprintf("Attribute purge %s stopped after %s and %d changed profiles: it was cancelled, "+
+			"another node took it over, it failed, or the server is stopping. It resumes from its cursor if it is "+
+			"still pending", task.TaskID, time.Since(started).Round(time.Second), changed))
+	}
 	for i, orgID := range orgs {
 		if orgID < task.CursorOrgID {
 			continue
@@ -221,27 +232,36 @@ func (r *attributePurgeRunner) runTask(ctx context.Context, taskID string, orgs 
 		org, ok := r.purgeOrg(ctx, &task, orgID, after)
 		changed += org
 		if !ok {
+			stopped()
 			return
 		}
 		if i+1 < len(orgs) {
 			task.CursorOrgID, task.CursorProfileID = orgs[i+1], ""
 			if !r.saveProgress(ctx, &task) {
+				stopped()
 				return
 			}
 		}
 	}
 	if err := purge.Finish(ctx, task); err != nil {
-		logger.Debug(fmt.Sprintf("Could not finish attribute purge %s", task.TaskID), log.Error(err))
+		logger.Warn(fmt.Sprintf("Could not finish attribute purge %s. It runs again at the next check",
+			task.TaskID), log.Error(err))
 		return
 	}
-	logger.Info(fmt.Sprintf("Removed the values of %v from %d profiles", task.AttributeNames, changed))
+	logger.Info(fmt.Sprintf("Attribute purge %s finished in %s: removed the values of %v from %d profiles",
+		task.TaskID, time.Since(started).Round(time.Second), task.AttributeNames, changed))
 }
 
 // purgeOrg removes the values from the profiles of one organization, after profile after. It returns how many
 // profiles it changed, and false when the task has to stop: it failed, was cancelled, or lost its lease.
 func (r *attributePurgeRunner) purgeOrg(ctx context.Context, task *purge.Task, orgID, after string) (int, bool) {
 	logger := log.GetLogger()
-	changed := 0
+	changed, read := 0, 0
+	// The schema cache of this node can predate the delete, which may have run on another node. A cached schema
+	// that still has the attribute would make the purge skip the organization, so the organization that owned it
+	// and this one are read afresh.
+	schemaStore.InvalidateProfileSchemaCacheOf(ctx, task.OrgID)
+	schemaStore.InvalidateProfileSchemaCacheOf(ctx, orgID)
 	attrs, err := schemaService.GetEffectiveProfileSchemaAttributes(ctx, orgID)
 	if err != nil {
 		logger.Debug(fmt.Sprintf("Could not read the schema of organization %s for attribute purge %s",
@@ -255,6 +275,14 @@ func (r *attributePurgeRunner) purgeOrg(ctx context.Context, task *purge.Task, o
 		}
 		batch, err := purge.PurgeBatch(ctx, *task, orgID, names, after, attributePurgeBatchSize)
 		changed += batch.Changed
+		if errors.Is(err, purge.ErrTaskStopped) {
+			// A cancel took some or all of the attributes. The cursor stays, so the batch is read again with the
+			// attributes left; the profiles already purged hold no value and are skipped.
+			if !r.saveProgress(ctx, task) {
+				return changed, false
+			}
+			continue
+		}
 		if err != nil {
 			logger.Warn(fmt.Sprintf("Attribute purge %s failed in organization %s. It resumes at the next check",
 				task.TaskID, orgID), log.Error(err))
@@ -267,6 +295,11 @@ func (r *attributePurgeRunner) purgeOrg(ctx context.Context, task *purge.Task, o
 		task.CursorOrgID, task.CursorProfileID = orgID, after
 		if !r.saveProgress(ctx, task) {
 			return changed, false
+		}
+		read += len(batch.ProfileIDs)
+		if read%attributePurgeProgressEvery < attributePurgeBatchSize {
+			logger.Info(fmt.Sprintf("Attribute purge %s has read %d profiles of organization %s and changed %d",
+				task.TaskID, read, orgID, changed))
 		}
 		if len(batch.ProfileIDs) < attributePurgeBatchSize {
 			return changed, true

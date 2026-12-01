@@ -827,6 +827,9 @@ func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSche
 		}
 		return nil
 	})
+	// The store dropped the cached schema before the transaction committed, and a read in between can have
+	// cached the attributes again.
+	psstr.InvalidateProfileSchemaCacheOf(ctx, orgID)
 	if err != nil {
 		return err
 	}

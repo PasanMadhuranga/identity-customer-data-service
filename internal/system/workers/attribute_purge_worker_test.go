@@ -31,6 +31,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
+	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 )
 
@@ -218,4 +221,117 @@ func TestTwoNodesPurgingTheSameTaskAtOnce(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE traits LIKE '%Kandy%'`).Scan(&kept))
 	assert.Equal(t, profiles, kept)
 	assert.Zero(t, pendingTasks(t, db))
+}
+
+// identityProfiles stores profiles of the tenant with an identity attribute the identity server reports.
+func identityProfiles(t *testing.T, db *sql.DB, count int) {
+	t.Helper()
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("p%05d", i)
+		_, err = tx.Exec(`INSERT INTO profiles (profile_id, org_id, traits, identity_attributes, location)
+			VALUES (?, ?, '{}', '{"phone":"111","email":"a@b.c"}', '')`, id, tenantOrg.ID)
+		require.NoError(t, err)
+		_, err = tx.Exec(`INSERT INTO profile_reference (profile_id, org_id, profile_status, reference_reason)
+			VALUES (?, ?, 'REFERENCE_PROFILE', '')`, id, tenantOrg.ID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+}
+
+// profilesHolding counts the profiles whose identity attributes hold the key.
+func profilesHolding(t *testing.T, db *sql.DB, key string) int {
+	t.Helper()
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM profiles WHERE identity_attributes LIKE ?`,
+		`%"`+key+`"%`).Scan(&count))
+	return count
+}
+
+// TestABatchStopsAtTheNextProfileOnceTheTaskIsCancelled covers a cancel that commits while a batch runs: the
+// rows the batch reaches afterwards keep their values, and only the attributes still purged are removed.
+func TestABatchStopsAtTheNextProfileOnceTheTaskIsCancelled(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	identityProfiles(t, db, 3)
+	task, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
+		[]string{"identity_attributes.phone", "identity_attributes.email"})
+	require.NoError(t, err)
+	names := task.AttributeNames
+
+	require.NoError(t, purge.Cancel(ctx, tenantOrg.ID, constants.IdentityAttributes,
+		[]string{"identity_attributes.phone"}))
+	batch, err := purge.PurgeBatch(ctx, task, tenantOrg.ID, names, "", attributePurgeBatchSize)
+	require.NoError(t, err)
+	assert.Equal(t, 3, batch.Changed)
+	assert.Equal(t, 3, profilesHolding(t, db, "phone"), "a cancelled attribute stays")
+	assert.Zero(t, profilesHolding(t, db, "email"))
+
+	_, err = db.Exec(`UPDATE profiles SET identity_attributes = '{"phone":"111","email":"a@b.c"}'`)
+	require.NoError(t, err)
+	require.NoError(t, purge.Cancel(ctx, tenantOrg.ID, constants.IdentityAttributes,
+		[]string{"identity_attributes.email"}))
+	_, err = purge.PurgeBatch(ctx, task, tenantOrg.ID, names, "", attributePurgeBatchSize)
+	require.ErrorIs(t, err, purge.ErrTaskStopped)
+	assert.Equal(t, 3, profilesHolding(t, db, "email"), "the task is gone")
+}
+
+// TestNoProfileLosesItsValueAfterTheCancelCommits runs a purge and cancels it while it runs, as the identity
+// server does when it reports an attribute again: once the cancel has returned, no more values are removed.
+func TestNoProfileLosesItsValueAfterTheCancelCommits(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	identityProfiles(t, db, 3*attributePurgeBatchSize)
+	_, err := purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.IdentityAttributes, "",
+		[]string{"identity_attributes.phone"})
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+	}()
+	require.Eventually(t, func() bool {
+		return profilesHolding(t, db, "phone") < 3*attributePurgeBatchSize
+	}, 10*time.Second, time.Millisecond)
+	require.NoError(t, purge.Cancel(ctx, tenantOrg.ID, constants.IdentityAttributes,
+		[]string{"identity_attributes.phone"}))
+	afterCancel := profilesHolding(t, db, "phone")
+	<-done
+
+	assert.Equal(t, afterCancel, profilesHolding(t, db, "phone"))
+	assert.Positive(t, afterCancel, "the cancel came before the end of the purge")
+	assert.Zero(t, pendingTasks(t, db))
+}
+
+// TestThePurgeDoesNotTrustAStaleSchemaCache covers a delete made on another node: the schema cache of this node
+// still holds the attribute, and the purge must not take it as defined and skip the organization.
+func TestThePurgeDoesNotTrustAStaleSchemaCache(t *testing.T) {
+	db := candidateWorkerDB(t)
+	ctx := context.Background()
+	enabled, disabled := true, false
+	cm, err := cache.Initialize(config.CacheConfig{Enabled: &enabled})
+	require.NoError(t, err)
+	schemaStore.InitializeCache(cm)
+	t.Cleanup(func() {
+		off, err := cache.Initialize(config.CacheConfig{Enabled: &disabled})
+		require.NoError(t, err)
+		schemaStore.InitializeCache(off)
+	})
+	schemaAttribute(t, db, "traits.tier", "string", "")
+	cached, err := schemaStore.GetProfileSchemaAttributesForOrg(ctx, tenantOrg.ID)
+	require.NoError(t, err)
+	require.Len(t, cached, 1, "the attribute is cached on this node")
+	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold","city":"Kandy"}`)
+
+	// Another node deletes the attribute and records the purge; the cache of this node does not hear of it.
+	_, err = db.Exec(`DELETE FROM profile_schema WHERE attribute_name = 'traits.tier'`)
+	require.NoError(t, err)
+	_, err = purge.CreateTask(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
+	require.NoError(t, err)
+
+	(&attributePurgeRunner{owner: "node-1"}).run(ctx)
+
+	assert.Equal(t, map[string]interface{}{"city": "Kandy"}, traitsOf(t, db, "p1"))
 }

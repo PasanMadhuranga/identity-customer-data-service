@@ -141,8 +141,7 @@ func Run(cdsHome string) {
 	}
 	log.GetLogger().Info(fmt.Sprintf("Shutdown grace period is %s", shutdownGrace))
 
-	// Make the caches before anything reads through a cache, so a refused value stops the server
-	// before anything runs.
+	// Make the caches first, so that an invalid cache configuration stops the server.
 	cacheManager, err := cache.Initialize(cdsConfig.Cache)
 	if err != nil {
 		log.GetLogger().Error("Invalid cache configuration.", log.Error(err))

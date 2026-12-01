@@ -28,16 +28,14 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 )
 
-// internalCaches are the caches that the shipped deployment.yaml does not list. They keep their
-// defaults, and the enabled switch of the cache section still applies to them.
+// internalCaches are the caches that the shipped deployment.yaml does not list.
 var internalCaches = map[string]bool{
 	"unknown_org_handles":  true,
 	"unknown_cors_handles": true,
 	"value_rarity":         true,
 }
 
-// settingsOf makes a cache manager from the configuration, gives it to every package as the server
-// does, and returns the setting of each cache.
+// settingsOf returns the setting of each cache for the configuration.
 func settingsOf(t *testing.T, cfg config.CacheConfig) []cache.Setting {
 	t.Helper()
 	cm, err := cache.Initialize(cfg)

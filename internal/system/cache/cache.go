@@ -16,9 +16,7 @@
  * under the License.
  */
 
-// Package cache provides the named caches of CDS. A CacheManager reads the cache section of the
-// deployment configuration at start, and GetCache returns the cache of a name from it. Each cache
-// holds values of one type with a TTL and a maximum number of entries.
+// Package cache provides the named caches of CDS.
 package cache
 
 import (
@@ -27,9 +25,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
-// CacheInterface is the interface of a cache. Cache, the named cache that GetCache returns,
-// implements it, and so does each cache type that stores the entries. inmemorycache.go holds the
-// "inmemory" type. A new type implements this interface and is selected in newCacheImpl.
+// CacheInterface is the interface of a cache and of each cache type.
 type CacheInterface[T any] interface {
 	GetName() string
 	Get(ctx context.Context, key CacheKey) (T, bool)
@@ -39,17 +35,14 @@ type CacheInterface[T any] interface {
 	IsEnabled() bool
 }
 
-// Cache is the named cache that callers use. It passes each call to the implementation of the
-// configured type when the cache is enabled, and does nothing when it is disabled: Get misses,
-// and Set, Delete and Clear keep nothing. The settings are fixed when the cache is made.
+// Cache is the named cache that callers use. It does nothing when it is disabled.
 type Cache[T any] struct {
 	enabled   bool
 	cacheName string
 	cacheImpl CacheInterface[T]
 }
 
-// Disabled returns a cache that keeps nothing. A package uses it until it gets its cache from
-// the CacheManager at start.
+// Disabled returns a cache that keeps nothing.
 func Disabled[T any](name string) CacheInterface[T] {
 	return &Cache[T]{cacheName: name, cacheImpl: newDisabledInMemoryCache[T](name)}
 }
@@ -68,7 +61,7 @@ func (c *Cache[T]) active() bool {
 	return c.enabled && c.cacheImpl.IsEnabled()
 }
 
-// Get returns the value of the key, and false when the cache has no live entry for it.
+// Get returns the value of the key, and false when there is no live entry.
 func (c *Cache[T]) Get(ctx context.Context, key CacheKey) (T, bool) {
 	if c.active() {
 		if value, found := c.cacheImpl.Get(ctx, key); found {
@@ -79,8 +72,7 @@ func (c *Cache[T]) Get(ctx context.Context, key CacheKey) (T, bool) {
 	return zero, false
 }
 
-// Set stores the value of the key for the TTL of the cache. A failure is logged and not returned,
-// because a value that is not cached is read again.
+// Set stores the value of the key. It logs a failure and returns nil.
 func (c *Cache[T]) Set(ctx context.Context, key CacheKey, value T) error {
 	if c.active() {
 		if err := c.cacheImpl.Set(ctx, key, value); err != nil {
@@ -90,7 +82,7 @@ func (c *Cache[T]) Set(ctx context.Context, key CacheKey, value T) error {
 	return nil
 }
 
-// Delete removes the entry of the key. A failure is logged and not returned.
+// Delete removes the entry of the key. It logs a failure and returns nil.
 func (c *Cache[T]) Delete(ctx context.Context, key CacheKey) error {
 	if c.active() {
 		if err := c.cacheImpl.Delete(ctx, key); err != nil {
@@ -100,7 +92,7 @@ func (c *Cache[T]) Delete(ctx context.Context, key CacheKey) error {
 	return nil
 }
 
-// Clear removes every entry. A failure is logged and not returned.
+// Clear removes every entry. It logs a failure and returns nil.
 func (c *Cache[T]) Clear(ctx context.Context) error {
 	if c.active() {
 		if err := c.cacheImpl.Clear(ctx); err != nil {

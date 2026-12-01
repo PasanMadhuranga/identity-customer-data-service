@@ -35,20 +35,16 @@ import (
 // unknownTTL bounds how often the identity provider is asked for a handle that it does not know.
 const unknownTTL = time.Minute
 
-// unknownOrgHandlesCacheName is the name of the cache in the cache section of the configuration.
 const unknownOrgHandlesCacheName = "unknown_org_handles"
 
 var (
-	// unknownHandles holds the handles that the identity provider does not know. It keeps nothing
-	// until InitializeCache runs.
+	// unknownHandles holds the handles that the identity provider does not know.
 	unknownHandles = cache.Disabled[bool](unknownOrgHandlesCacheName)
 	// storeLocks makes sure that one request at a time stores the organization of a handle.
 	storeLocks sync.Map
 )
 
-// InitializeCache gets the organization caches from the cache manager: the cache of the stored
-// organizations, and the cache of the handles that the identity provider does not know. The server
-// calls it at start.
+// InitializeCache gets the organization caches from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
 	store.InitializeCache(cm)
 	unknownHandles = cache.GetCache[bool](cm, unknownOrgHandlesCacheName, unknownTTL)

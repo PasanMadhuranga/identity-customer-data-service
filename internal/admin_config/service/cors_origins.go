@@ -51,20 +51,18 @@ const maxStoredCORSOriginsLength = 500
 
 // corsOrigins caches the configured origins of each organization that receives requests. The
 // CORS middleware consults it on every request, preflight included, so an organization is read
-// once per TTL, and one that has configured none is cached as such. It keeps nothing until
-// InitializeCache runs.
+// once per TTL, and one that has configured none is cached as such.
 var corsOrigins = &corsOriginsCache{
 	load:    store.GetCORSAllowedOrigins,
 	entries: cache.Disabled[[]string](corsOriginsCacheName),
 }
 
-// The names of the caches in the cache section of the configuration.
 const (
 	corsOriginsCacheName        = "cors_origins"
 	unknownCORSHandlesCacheName = "unknown_cors_handles"
 )
 
-// InitializeCache gets the CORS caches from the cache manager. The server calls it at start.
+// InitializeCache gets the CORS caches from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
 	corsOrigins.entries = cache.GetCache[[]string](cm, corsOriginsCacheName, corsOriginsCacheTTL)
 	corsOrgIDs.unknown = cache.GetCache[bool](cm, unknownCORSHandlesCacheName, unknownCORSHandleTTL)
@@ -79,8 +77,7 @@ type corsOriginsCache struct {
 }
 
 // corsOrgIDs resolves the handle in the path of a request to an org ID for the CORS
-// middleware, remembering for a while the handles that CDS has no organization for. It keeps
-// nothing until InitializeCache runs.
+// middleware, remembering for a while the handles that CDS has no organization for.
 var corsOrgIDs = &corsOrgIDResolver{
 	lookup:  orgService.LookupOrganization,
 	unknown: cache.Disabled[bool](unknownCORSHandlesCacheName),

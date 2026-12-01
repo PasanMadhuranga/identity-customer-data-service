@@ -81,13 +81,12 @@ func AddUnificationRule(ctx context.Context, rule model.UnificationRule, orgID s
 // worth resolving, once in the worker that resolves it — and rules change perhaps a few
 // times a year. The TTL is a backstop rather than the mechanism: a write on this instance
 // invalidates immediately, and the TTL bounds how long another instance can serve a stale
-// set after a rule changes elsewhere. It keeps nothing until InitializeCache runs.
+// set after a rule changes elsewhere.
 var rulesCache = cache.Disabled[[]model.UnificationRule](unificationRulesCacheName)
 
-// unificationRulesCacheName is the name of the cache in the cache section of the configuration.
 const unificationRulesCacheName = "unification_rules"
 
-// InitializeCache gets the rules cache from the cache manager. The server calls it at start.
+// InitializeCache gets the rules cache from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
 	rulesCache = cache.GetCache[[]model.UnificationRule](cm, unificationRulesCacheName,
 		constants.UnificationRulesCacheTTL)
@@ -95,8 +94,7 @@ func InitializeCache(cm cache.CacheManagerInterface) {
 
 // invalidateRulesCache drops every cached rule set. Rule writes are rare and the cache is
 // small, so clearing all of it is cheaper than threading an org handle through the write
-// paths that only carry a rule id. It runs after the write, so it does not use the cancellation
-// of the request: a request that ends must still drop the old rules.
+// paths that only carry a rule id.
 func invalidateRulesCache(ctx context.Context) {
 	_ = rulesCache.Clear(context.WithoutCancel(ctx))
 }

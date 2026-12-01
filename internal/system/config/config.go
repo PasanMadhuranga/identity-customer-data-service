@@ -384,17 +384,15 @@ type ShutdownConfig struct {
 	GracePeriodSeconds int `yaml:"grace_period_seconds"`
 }
 
-// CacheConfig is the cache section of the deployment configuration. An omitted section or key
-// keeps the default. cache.Initialize reads it at start and refuses a value that is not valid.
+// CacheConfig is the cache section of the deployment configuration.
 type CacheConfig struct {
-	// Enabled turns every cache off when it is false: each read then goes to the database.
+	// Enabled turns every cache off when it is false.
 	Enabled *bool `yaml:"enabled"`
-	// Type is "inmemory", the only type, which is also what an empty value means.
+	// Type is the cache type. "inmemory" is the only type.
 	Type string `yaml:"type"`
-	// Size is the maximum number of entries of each cache. Zero means the default size. A
-	// negative value is refused at start.
+	// Size is the maximum number of entries of each cache. Zero means the default.
 	Size int `yaml:"size"`
-	// Caches sets each cache by its name. A name that no cache uses is ignored.
+	// Caches configures each cache by its name.
 	Caches map[string]CacheEntryConfig `yaml:"caches"`
 }
 
@@ -402,11 +400,9 @@ type CacheConfig struct {
 type CacheEntryConfig struct {
 	// Enabled turns the cache off when it is false.
 	Enabled *bool `yaml:"enabled"`
-	// TTLSeconds is how long an entry is used. Zero, which is also what an omitted key gives,
-	// means the default TTL of the cache. A negative value is refused at start.
+	// TTLSeconds is the TTL of an entry. Zero means the default TTL of the cache.
 	TTLSeconds int `yaml:"ttl_seconds"`
 	// Size is the maximum number of entries of the cache. Zero means the size of the section.
-	// A negative value is refused at start.
 	Size int `yaml:"size"`
 }
 

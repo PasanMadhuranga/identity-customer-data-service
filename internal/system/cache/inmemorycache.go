@@ -32,9 +32,7 @@ type inMemoryEntry[T any] struct {
 	expiration time.Time
 }
 
-// inMemoryCache is the "inmemory" cache type: a map in this process that gives every entry the
-// same TTL and holds at most size entries. When it is full, Set removes the least recently used
-// entry. Get removes an entry that it finds expired. It is safe for concurrent use.
+// inMemoryCache is the "inmemory" cache type, with LRU eviction.
 type inMemoryCache[T any] struct {
 	name    string
 	enabled bool
@@ -72,8 +70,7 @@ func (c *inMemoryCache[T]) IsEnabled() bool {
 	return c.enabled
 }
 
-// Get returns the value of the key and marks the entry as the most recently used. It removes
-// the entry when it is expired.
+// Get returns the value of the key. It removes an expired entry.
 func (c *inMemoryCache[T]) Get(_ context.Context, key CacheKey) (T, bool) {
 	var zero T
 	if !c.enabled {
@@ -95,8 +92,7 @@ func (c *inMemoryCache[T]) Get(_ context.Context, key CacheKey) (T, bool) {
 	return entry.value, true
 }
 
-// Set stores the value of the key for the TTL. When the key is new and the cache is full, it
-// removes the least recently used entry first.
+// Set stores the value of the key. When the cache is full, it evicts the least recently used entry.
 func (c *inMemoryCache[T]) Set(_ context.Context, key CacheKey, value T) error {
 	if !c.enabled {
 		return nil

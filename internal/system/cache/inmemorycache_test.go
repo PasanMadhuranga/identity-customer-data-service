@@ -68,8 +68,6 @@ func TestGetDropsAnExpiredEntry(t *testing.T) {
 	}
 }
 
-// TestTheSizeBoundsTheEntries guards against a cache keyed by something high-cardinality, an
-// email address for example, that grows for the life of the process.
 func TestTheSizeBoundsTheEntries(t *testing.T) {
 	c := newInMemoryCache[any]("test", time.Hour, 100)
 

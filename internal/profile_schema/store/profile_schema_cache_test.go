@@ -40,8 +40,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
 
-// cacheOrgCounter gives every test its own organization, so that no cached entry carries over
-// from one test to the next.
+// cacheOrgCounter gives every test its own organization.
 var cacheOrgCounter atomic.Int64
 
 type cacheEnv struct {
@@ -73,14 +72,12 @@ func newCacheManager(t *testing.T) cache.CacheManagerInterface {
 	return cm
 }
 
-// newTestSchemaCache returns a schema cache that is not shared with the store, with the TTL.
 func newTestSchemaCache(t *testing.T, ttl time.Duration) *schemaCache {
 	t.Helper()
 	return newSchemaCache(cache.GetCache[[]model.ProfileSchemaAttribute](newCacheManager(t), "test", ttl))
 }
 
-// insertDirectly writes a traits attribute without the store, so that the cache is not
-// invalidated. A read that does not see the row was served from the cache.
+// insertDirectly writes a traits attribute without the store, so that the cache is not invalidated.
 func (e *cacheEnv) insertDirectly(t *testing.T, orgID, name string) {
 	t.Helper()
 	_, err := e.db.Exec(`INSERT INTO profile_schema
@@ -172,8 +169,7 @@ func TestEveryStoreWriteInvalidatesTheCachedSchema(t *testing.T) {
 			require.Equal(t, []string{"traits.city"}, env.names(t, env.orgID))
 			env.insertDirectly(t, env.orgID, "traits.country")
 
-			// The result of the write is not important: the entry must be dropped also when the
-			// write fails.
+			// The entry must be dropped also when the write fails.
 			_ = write(env)
 
 			stored, err := loadProfileSchemaAttributesForOrg(env.ctx, env.orgID)

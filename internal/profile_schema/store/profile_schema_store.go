@@ -299,8 +299,7 @@ func GetProfileSchemaAttributeByName(ctx context.Context,
 	return attr, nil
 }
 
-// loadProfileSchemaAttributesForOrg reads all profile schema attributes of the organization from
-// the database. GetProfileSchemaAttributesForOrg caches its result.
+// loadProfileSchemaAttributesForOrg reads all profile schema attributes of the organization.
 func loadProfileSchemaAttributesForOrg(ctx context.Context, orgID string) ([]model.ProfileSchemaAttribute, error) {
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()

@@ -27,9 +27,7 @@ import (
 	rulesStore "github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
 
-// InitializeCaches gives the cache manager to every package that has a cache. A package keeps
-// nothing in its cache until it gets the manager. The server calls it at start, and the
-// integration tests call it as the server does.
+// InitializeCaches gives the cache manager to every package that has a cache.
 func InitializeCaches(cm cache.CacheManagerInterface) {
 	adminConfigService.InitializeCache(cm)
 	irStore.InitializeCache(cm)

@@ -38,21 +38,17 @@ import (
 // refCacheTTL bounds how long a pod uses the org ID of a handle after the row changes on another pod.
 const refCacheTTL = 5 * time.Minute
 
-// refs caches LookupOrganizationRef by org handle and LookupOrganizationRefByID by org ID. It holds
-// only stored organizations, so that a row that another pod stores is found on the next lookup. It
-// keeps nothing until InitializeCache runs.
+// refs caches the stored organizations by org handle and by org ID.
 var refs = cache.Disabled[model.Ref](organizationRefsCacheName)
 
-// organizationRefsCacheName is the name of the cache in the cache section of the configuration.
 const organizationRefsCacheName = "organization_refs"
 
-// InitializeCache gets the organization cache from the cache manager. The server calls it at start.
+// InitializeCache gets the organization cache from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
 	refs = cache.GetCache[model.Ref](cm, organizationRefsCacheName, refCacheTTL)
 }
 
-// handleKey and idKey are the keys of an organization in refs. The prefixes keep a handle and an
-// ID with the same text apart.
+// handleKey and idKey return the keys of an organization in refs.
 func handleKey(orgHandle string) cache.CacheKey {
 	return cache.CacheKey{Key: "handle:" + orgHandle}
 }

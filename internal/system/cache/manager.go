@@ -29,10 +29,10 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 )
 
-// TypeInMemory is the only cache type: each instance keeps its own entries in memory.
+// TypeInMemory is the only cache type.
 const TypeInMemory = "inmemory"
 
-// DefaultSize is the maximum number of entries of a cache when the configuration sets no size.
+// DefaultSize is the default maximum number of entries of a cache.
 const DefaultSize = 10000
 
 // CacheManagerInterface holds the cache configuration and the caches that GetCache made from it.
@@ -64,9 +64,7 @@ type CacheManager struct {
 	settings    map[string]Setting
 }
 
-// Initialize checks the cache section of the deployment configuration and returns the manager that
-// GetCache makes the caches from. It refuses a type other than "inmemory" and a negative TTL or
-// size. A name under caches that no cache uses is ignored.
+// Initialize checks the cache configuration and returns the cache manager.
 func Initialize(cfg config.CacheConfig) (CacheManagerInterface, error) {
 	cacheType := strings.ToLower(strings.TrimSpace(cfg.Type))
 	if cacheType != "" && cacheType != TypeInMemory {
@@ -127,9 +125,8 @@ func (cm *CacheManager) getCacheConfig() config.CacheConfig {
 	return cm.cacheConfig
 }
 
-// GetCache returns the cache of the name for values of type T. The first call for a name and a
-// type makes the cache from the configuration of the name, and every later call returns the same
-// cache. defaultTTL is the TTL when the configuration sets none.
+// GetCache returns the cache of the name for values of type T. defaultTTL applies when the
+// configuration sets no TTL.
 func GetCache[T any](cm CacheManagerInterface, cacheName string, defaultTTL time.Duration) CacheInterface[T] {
 	var zero T
 	cacheKey := cacheName + ":" + reflect.TypeOf(&zero).Elem().String()
@@ -174,8 +171,7 @@ func GetCache[T any](cm CacheManagerInterface, cacheName string, defaultTTL time
 	return cache
 }
 
-// newCacheImpl returns the implementation of the configured type. Initialize accepts only the
-// types that it knows.
+// newCacheImpl returns the implementation of the configured type.
 func newCacheImpl[T any](cacheName string, setting Setting) CacheInterface[T] {
 	if !setting.Enabled {
 		return newDisabledInMemoryCache[T](cacheName)

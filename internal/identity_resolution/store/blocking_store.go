@@ -459,14 +459,12 @@ func GetProfilesByIDs(ctx context.Context, profileIDs []string) ([]model.Profile
 
 // rarityCache memoises value frequencies. Frequencies move slowly and are only used to
 // pick a band, so a short TTL keeps the scoring path off the database for hot values
-// without letting a genuinely spreading value stay classified as rare. It keeps nothing until
-// InitializeCache runs.
+// without letting a genuinely spreading value stay classified as rare.
 var rarityCache = cache.Disabled[int](valueRarityCacheName)
 
-// valueRarityCacheName is the name of the cache in the cache section of the configuration.
 const valueRarityCacheName = "value_rarity"
 
-// InitializeCache gets the rarity cache from the cache manager. The server calls it at start.
+// InitializeCache gets the rarity cache from the cache manager.
 func InitializeCache(cm cache.CacheManagerInterface) {
 	rarityCache = cache.GetCache[int](cm, valueRarityCacheName, constants.RarityLookupCacheTTL)
 }

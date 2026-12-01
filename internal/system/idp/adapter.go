@@ -71,6 +71,17 @@ type TokenIntrospector interface {
 	IntrospectToken(ctx context.Context, token, orgHandle, primaryHandle string) (map[string]interface{}, error)
 }
 
+// UserClaimsFetcher is implemented by the adapter of an identity provider that CDS can read the
+// attributes of a user from. CDS reads them when it creates the permanent profile of a user from an
+// event that does not carry all of them: a sign-in, or a claim update.
+type UserClaimsFetcher interface {
+	// FetchUserClaims returns the claims of a user of the primary organization primaryHandle, keyed
+	// by claim URI, as the identity provider sends the claims of a new user. found is false when the
+	// identity provider has no such user.
+	FetchUserClaims(ctx context.Context, primaryHandle, userID string) (claims map[string]interface{},
+		found bool, err error)
+}
+
 // SigningKeyPublisher is implemented by the adapter of an identity provider that publishes the
 // keys its JWTs are signed with, as a JWKS. CDS checks the signature of every JWT with those keys,
 // which it caches. For any other adapter, CDS relies on introspection alone.

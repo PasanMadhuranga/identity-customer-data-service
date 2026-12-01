@@ -36,6 +36,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/pagination"
 	"github.com/wso2/identity-customer-data-service/internal/system/security"
 
+	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile/provider"
@@ -43,6 +44,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
@@ -1062,19 +1064,9 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 				return
 			}
 			if existingProfile != nil {
-				// Update identity attributes based on claim URIs
-				if existingProfile.IdentityAttributes == nil {
-					existingProfile.IdentityAttributes = make(map[string]interface{})
-				}
-
-				for claimURI, value := range identityClaims {
-					attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-					setNestedMapValue(existingProfile.IdentityAttributes, attributeKeyPath, value)
-				}
-
 				profileRequest := model.ProfileRequest{
 					UserID:             profileSync.UserID,
-					IdentityAttributes: existingProfile.IdentityAttributes,
+					IdentityAttributes: withIdentityClaims(existingProfile.IdentityAttributes, identityClaims),
 					Traits:             existingProfile.Traits,
 					ApplicationData:    profileService.WideAppDataMap(existingProfile.ApplicationData),
 				}
@@ -1125,30 +1117,31 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 	if profileSync.Event == constants.UpdateUserClaimsEvent || profileSync.Event == constants.UpdateUserClaimEvent {
 		if profileSync.UserID != "" {
 			existingProfile, err = profilesService.FindProfileByUserID(ctx, profileSync.UserID, org.ID)
-			if err != nil {
+			if err != nil && !utils.HasClientErrorCode(err, errors2.ProfileNotFound.Code) {
 				utils.HandleError(writer, err)
 				return
 			}
 			if existingProfile == nil {
-				logger.Debug("Creating a new profile for a user.", log.String(log.KeyUserID, profileSync.UserID))
-				identityAttributes := make(map[string]interface{})
-
-				for claimURI, value := range identityClaims {
-					attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-					setNestedMapValue(identityAttributes, attributeKeyPath, value)
-				}
-
-				profileRequest := model.ProfileRequest{
-					UserID:             profileSync.UserID,
-					IdentityAttributes: identityAttributes,
-				}
-				created, err := profilesService.CreateProfile(ctx, profileRequest, org.ID)
+				// The event carries only the changed claims. Create the permanent profile with all the
+				// attributes of the user, fetched from the identity provider.
+				notFound := err
+				created, err := createProfileFromIdentityProvider(ctx, profilesService, org, profileSync.UserID,
+					identityClaims)
 				if err != nil {
 					utils.HandleError(writer, err)
 					return
 				}
-				audit.SetTargetID(ctx, created.ProfileID)
-				return
+				if !created {
+					if notFound == nil {
+						notFound = errors2.NewClientError(errors2.ErrorMessage{
+							Code:        errors2.ProfileNotFound.Code,
+							Message:     errors2.ProfileNotFound.Message,
+							Description: "No profile found for the user.",
+						}, http.StatusNotFound)
+					}
+					utils.HandleError(writer, notFound)
+					return
+				}
 			} else {
 				audit.SetTargetID(ctx, existingProfile.ProfileID)
 				// Update identity attributes based on claim URIs
@@ -1266,21 +1259,8 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 						existingUserProfile.ProfileID + ". No action needed.")
 				}
 			} else if anonymousProfile != nil && existingUserProfile == nil {
-				// Only anonymous profile exists. Attach userId and make it into a permanent profile.
-				logger.Debug("Attaching a user to the anonymous profile.",
-					log.String(log.KeyProfileID, anonymousProfile.ProfileID),
-					log.String(log.KeyUserID, profileSync.UserID))
-
-				profileRequest := model.ProfileRequest{
-					UserID:             profileSync.UserID,
-					IdentityAttributes: anonymousProfile.IdentityAttributes,
-					Traits:             anonymousProfile.Traits,
-					ApplicationData:    profileService.WideAppDataMap(anonymousProfile.ApplicationData),
-				}
-
-				audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
-				_, err = profilesService.UpdateProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
-				if err != nil {
+				if err := makeAnonymousProfilePermanent(ctx, profilesService, org, anonymousProfile,
+					profileSync.UserID); err != nil {
 					utils.HandleError(writer, err)
 					return
 				}
@@ -1520,6 +1500,104 @@ func auditTargetOf(profile *model.ProfileResponse) string {
 
 func isLinkedToAnotherUser(profile *model.ProfileResponse, userID string) bool {
 	return profile != nil && profile.UserID != "" && profile.UserID != userID
+}
+
+// makeAnonymousProfilePermanent handles a sign-in of a user who has no permanent profile, with the cookie
+// of an anonymous profile. The identity server never sent the attributes of such a user, such as a user who
+// existed before CDS was enabled, and the event carries none. The attributes of the user are fetched from the
+// identity provider, and the anonymous profile becomes the permanent profile of the user with them, as a new
+// user with the cookie gets. If they cannot be fetched, the profile stays temporary, and the next sign-in of
+// the user tries again.
+func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
+	org orgModel.Ref, anonymousProfile *model.ProfileResponse, userID string) error {
+	logger := log.GetLogger()
+	userClaims, fetched := fetchUserClaims(ctx, org, userID)
+	if !fetched {
+		return nil
+	}
+
+	logger.Debug("Attaching a user and their attributes to the anonymous profile.",
+		log.String(log.KeyProfileID, anonymousProfile.ProfileID), log.String(log.KeyUserID, userID))
+	profileRequest := model.ProfileRequest{
+		UserID:             userID,
+		IdentityAttributes: withIdentityClaims(anonymousProfile.IdentityAttributes, userClaims),
+		Traits:             anonymousProfile.Traits,
+		ApplicationData:    profileService.WideAppDataMap(anonymousProfile.ApplicationData),
+	}
+	audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
+	_, err := profilesService.UpdateProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
+	return err
+}
+
+// createProfileFromIdentityProvider creates the permanent profile of a user who has none, from a claim update
+// of the user. It fetches the attributes of the user from the identity provider, and sets the changed claims of
+// the event over them. It reports false, and creates nothing, when they cannot be fetched: a profile with only
+// the changed claims would hold part of the attributes of the user.
+func createProfileFromIdentityProvider(ctx context.Context, profilesService profileService.ProfilesServiceInterface,
+	org orgModel.Ref, userID string, changedClaims map[string]interface{}) (bool, error) {
+	userClaims, fetched := fetchUserClaims(ctx, org, userID)
+	if !fetched {
+		return false, nil
+	}
+	claims := make(map[string]interface{}, len(userClaims)+len(changedClaims))
+	for claimURI, value := range userClaims {
+		claims[claimURI] = value
+	}
+	for claimURI, value := range changedClaims {
+		claims[claimURI] = value
+	}
+	log.GetLogger().Debug("Creating the permanent profile of a user from their attributes.",
+		log.String(log.KeyUserID, userID))
+	return true, createProfileForUserIfMissing(ctx, profilesService, userID, org.ID, claims)
+}
+
+// fetchUserClaims fetches the claims of a user from the identity provider. It reports false, after logging
+// why, when they cannot be fetched, and the caller then creates no permanent profile for the user.
+func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[string]interface{}, bool) {
+	logger := log.GetLogger()
+	// Logs above DEBUG carry no user ID.
+	logger.Debug("Fetching the attributes of a user from the identity provider.",
+		log.String(log.KeyUserID, userID))
+	const notCreated = " Not creating a permanent profile for the user."
+	subOrg, err := orgService.IsSubOrgHandle(ctx, org.Handle)
+	if err != nil {
+		logger.Warn("Failed to read the organization of the user."+notCreated, log.Error(err))
+		return nil, false
+	}
+	if subOrg {
+		// The user of a sub organization is read from the organization itself, which CDS does not get
+		// tokens for.
+		logger.Warn("Cannot fetch the attributes of a user of a sub organization."+notCreated,
+			log.String(log.KeyOrg, org.Handle))
+		return nil, false
+	}
+	fetcher, ok := idp.GetAdapter().(idp.UserClaimsFetcher)
+	if !ok {
+		logger.Warn("The identity provider does not give the attributes of a user." + notCreated)
+		return nil, false
+	}
+	claims, found, err := fetcher.FetchUserClaims(ctx, org.Handle, userID)
+	if err != nil {
+		logger.Warn("Failed to fetch the attributes of the user."+notCreated, log.Error(err))
+		return nil, false
+	}
+	if !found {
+		logger.Warn("The identity provider has no such user." + notCreated)
+		return nil, false
+	}
+	return claims, true
+}
+
+// withIdentityClaims returns the identity attributes with the identity claims set over them, each claim
+// under the last segment of its URI.
+func withIdentityClaims(identityAttributes, identityClaims map[string]interface{}) map[string]interface{} {
+	if identityAttributes == nil {
+		identityAttributes = make(map[string]interface{})
+	}
+	for claimURI, value := range identityClaims {
+		setNestedMapValue(identityAttributes, extractClaimKeyFromLocalURI(claimURI), value)
+	}
+	return identityAttributes
 }
 
 // createProfileForUserIfMissing creates a profile for the user from the identity claims, if the user has no

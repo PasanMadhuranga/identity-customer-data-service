@@ -544,7 +544,9 @@ func (psh *ProfileSchemaHandler) SyncProfileSchema(w http.ResponseWriter, r *htt
 	orgHandle := schemaSync.OrgHandle
 	// The body names the organization to sync, which can differ from the organization of the path.
 	audit.AddDetail(ctx, "sync_event", schemaSync.Event)
-	audit.AddDetail(ctx, "synced_org", orgHandle)
+	if orgHandle != "" {
+		audit.AddDetail(ctx, "synced_org", map[string]string{"handle": orgHandle})
+	}
 	if orgHandle == "" {
 		errMsg := fmt.Sprintf("Organization handle cannot be empty in sync event: %s", schemaSync.Event)
 		clientError := errors2.NewClientError(errors2.ErrorMessage{
@@ -561,6 +563,9 @@ func (psh *ProfileSchemaHandler) SyncProfileSchema(w http.ResponseWriter, r *htt
 	if err != nil {
 		utils.HandleError(w, err)
 		return
+	}
+	if known {
+		audit.AddDetail(ctx, "synced_org", map[string]string{"id": org.ID})
 	}
 	if !known || !isCDSEnabled(ctx, org.ID) {
 		// An organization that CDS does not know has no org ID.

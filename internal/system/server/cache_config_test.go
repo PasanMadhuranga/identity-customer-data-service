@@ -28,6 +28,14 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 )
 
+// internalCaches are the caches that the shipped deployment.yaml does not list. They keep their
+// defaults, and the enabled switch of the cache section still applies to them.
+var internalCaches = map[string]bool{
+	"unknown_org_handles":  true,
+	"unknown_cors_handles": true,
+	"value_rarity":         true,
+}
+
 // The server package links every package that creates a cache, so every cache is registered
 // here, as it is in the server.
 func TestTheShippedCacheConfigurationMatchesTheDefaults(t *testing.T) {
@@ -45,5 +53,17 @@ func TestTheShippedCacheConfigurationMatchesTheDefaults(t *testing.T) {
 
 	assert.Equal(t, defaults, settings,
 		"the shipped deployment.yaml must document the default of every cache")
-	assert.Len(t, shipped.Cache.Caches, len(defaults), "the shipped deployment.yaml must list every cache")
+
+	expected := make([]string, 0, len(defaults))
+	listed := make([]string, 0, len(shipped.Cache.Caches))
+	for _, s := range defaults {
+		if !internalCaches[s.Name] {
+			expected = append(expected, s.Name)
+		}
+	}
+	for name := range shipped.Cache.Caches {
+		listed = append(listed, name)
+	}
+	assert.ElementsMatch(t, expected, listed,
+		"the shipped deployment.yaml must list every cache that is not internal")
 }

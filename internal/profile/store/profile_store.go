@@ -300,7 +300,11 @@ func GetProfileWithOptions(ctx context.Context, profileID, orgID string,
 		return nil, serverError
 	}
 	if options.IncludeApplicationData {
-		profile.ApplicationData, _ = FetchApplicationData(ctx, profileID)
+		applicationData, err := FetchApplicationData(ctx, profileID)
+		if err != nil {
+			return nil, err
+		}
+		profile.ApplicationData = applicationData
 	}
 	return &profile, nil
 }

@@ -36,6 +36,7 @@ import (
 	_ "github.com/lib/pq"
 
 	adminConfigProvider "github.com/wso2/identity-customer-data-service/internal/admin_config/provider"
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/cors"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
@@ -50,6 +51,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/workers"
 
 	irWorker "github.com/wso2/identity-customer-data-service/internal/identity_resolution/worker"
+	"github.com/wso2/identity-customer-data-service/internal/unification_rules/reindex"
 )
 
 func initDatabaseFromConfig(cdsConfig *config.Config) error {
@@ -140,6 +142,22 @@ func Run(cdsHome string) {
 	}
 	log.GetLogger().Info(fmt.Sprintf("Shutdown grace period is %s", shutdownGrace))
 
+	// Make the caches first, so that an invalid cache configuration stops the server.
+	cacheManager, err := cache.Initialize(cdsConfig.Cache)
+	if err != nil {
+		log.GetLogger().Error("Invalid cache configuration.", log.Error(err))
+		os.Exit(1)
+	}
+	InitializeCaches(cacheManager)
+	for _, setting := range cacheManager.Settings() {
+		if setting.Enabled {
+			log.GetLogger().Info(fmt.Sprintf("Cache %s is enabled with a TTL of %s and a size of %d",
+				setting.Name, setting.TTL, setting.Size))
+		} else {
+			log.GetLogger().Info(fmt.Sprintf("Cache %s is disabled", setting.Name))
+		}
+	}
+
 	// Initialize database. This creates and initializes the inbuilt database when
 	// one is configured, and must happen before the workers start since they
 	// query the database.
@@ -162,6 +180,8 @@ func Run(cdsHome string) {
 	}
 	workers.RegisterFuzzyResolveFunc(irWorker.ResolveProfileAsync)
 	workers.RegisterReindexAfterMergeFunc(irWorker.ReindexAfterMerge)
+	// Keep the blocking index of each sub organization in line with the rules that run in it.
+	reindex.Start()
 
 	// Initialize Schema Sync worker
 	if err := workers.StartSchemaSyncWorker(); err != nil {
@@ -176,6 +196,9 @@ func Run(cdsHome string) {
 
 	// Initialize the temporary profile cleanup worker
 	workers.StartTemporaryProfileCleanupWorker()
+
+	// Initialize the runner of the background jobs, such as the purge of the values of deleted schema attributes
+	workers.StartBackgroundJobWorker()
 
 	serverAddr := fmt.Sprintf("%s:%d", cdsConfig.Addr.Host, cdsConfig.Addr.Port)
 	publicMux, syncMux := initMultiplexers(cdsConfig.SyncSeparate())
@@ -279,6 +302,7 @@ func Run(cdsHome string) {
 		{name: "schema sync", stop: workers.StopSchemaSyncWorker},
 		{name: "cookie cleanup", stop: workers.StopCookieCleanupWorker},
 		{name: "temporary profile cleanup", stop: workers.StopTemporaryProfileCleanupWorker},
+		{name: "background jobs", stop: workers.StopBackgroundJobWorker},
 		{name: "unification rule index", stop: workers.StopIndexJobs},
 	}
 

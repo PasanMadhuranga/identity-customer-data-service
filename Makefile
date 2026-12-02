@@ -28,10 +28,13 @@ DISTRIBUTION_SRC=distribution
 # per-platform build host is needed.
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-# Product name as registered with the update service. It names the packed
-# binary (<PACK>/$(PRODUCT_NAME)), the pack directory, its zip and the product
-# identity in <PACK>/updates/product.txt.
-PRODUCT_NAME ?= cdd
+# Product name as registered with the update service. It names the pack
+# directory, its zip, the release metadata and the product identity in
+# <PACK>/updates/product.txt.
+PRODUCT_NAME ?= choreo-cdd
+
+# The runtime inside the pack, <PACK>/bin/$(RUNTIME_NAME).
+RUNTIME_NAME=cdd
 
 # Variable constants.
 VERSION=$(shell cat $(VERSION_FILE))
@@ -153,8 +156,14 @@ dist: clean-dist
 
 # Stage and zip one platform pack. Not meant to be called directly.
 #
-# Pack layout:
-#   bin/$(PRODUCT_NAME)              the runtime ($(PRODUCT_NAME).exe on Windows)
+# The zip and the product identity name the platform
+# ($(PRODUCT_NAME)-<os>-<arch>-<version>); the directory inside the zip does
+# not ($(PRODUCT_NAME)-<version>), so the install path is the same on every
+# platform. Each platform is staged in its own directory, as they share that
+# name.
+#
+# Pack layout, under $(PRODUCT_NAME)-<version>/:
+#   bin/$(RUNTIME_NAME)                     the runtime ($(RUNTIME_NAME).exe on Windows)
 #   bin/start.sh                     runs it in the foreground (start.bat on Windows)
 #   repository/conf/                 deployment.yaml, and secrets.env with every value empty,
 #                                    readable by its owner only
@@ -172,11 +181,13 @@ _dist_one:
 	@set -e; \
 	os=$(DIST_OS); arch=$(DIST_ARCH); \
 	pack=$(PRODUCT_NAME)-$$os-$$arch-$(PACK_VERSION); \
-	stage=$(DIST_DIR)/$$pack; \
-	exe=$(PRODUCT_NAME); launcher=start.sh; \
-	if [ "$$os" = windows ]; then exe=$(PRODUCT_NAME).exe; launcher=start.bat; fi; \
+	root=$(PRODUCT_NAME)-$(PACK_VERSION); \
+	work=.stage-$$pack; \
+	stage=$(DIST_DIR)/$$work/$$root; \
+	exe=$(RUNTIME_NAME); launcher=start.sh; \
+	if [ "$$os" = windows ]; then exe=$(RUNTIME_NAME).exe; launcher=start.bat; fi; \
 	echo "Building $$pack..."; \
-	rm -rf $$stage; \
+	rm -rf $(DIST_DIR)/$$work; \
 	mkdir -p $$stage/bin $$stage/updates \
 		$$stage/repository/database $$stage/repository/dbscripts $$stage/repository/resources/security; \
 	CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -o $$stage/bin/$$exe ./cmd/cdd; \
@@ -191,8 +202,8 @@ _dist_one:
 	install -m 755 $(DISTRIBUTION_SRC)/pack/$$launcher $$stage/bin/; \
 	printf '%s\n' "$$pack" > $$stage/updates/product.txt; \
 	find $$stage -name '.DS_Store' -delete; \
-	cd $(DIST_DIR) && COPYFILE_DISABLE=1 zip -rq $$pack.zip $$pack -x '**/.DS_Store' -x '**/__MACOSX/**'; \
-	rm -rf $$pack; \
+	cd $(DIST_DIR)/$$work && COPYFILE_DISABLE=1 zip -rq ../$$pack.zip $$root -x '**/.DS_Store' -x '**/__MACOSX/**'; \
+	cd .. && rm -rf $$work; \
 	shasum -a 256 $$pack.zip > $$pack.zip.sha256; \
 	if command -v md5sum >/dev/null 2>&1; then md5sum $$pack.zip > $$pack.zip.md5; else md5 -r $$pack.zip > $$pack.zip.md5; fi; \
 	echo "  -> $(DIST_DIR)/$$pack.zip"
@@ -212,12 +223,6 @@ clean-dist:
 check-licenses:
 	@PLATFORMS="$(PLATFORMS)" $(DISTRIBUTION_SRC)/check-licenses.sh LICENSE.txt
 
-# Check the license header of the source files changed since BASE_REF.
-# Set BASE_REF=upstream/main when origin is a fork.
-BASE_REF ?= origin/main
-check-license-headers:
-	@./scripts/check-license-headers.sh $(BASE_REF)
-
 help:
 	@echo "Makefile targets:"
 	@echo "  all                        - Clean, build, and test the project."
@@ -226,7 +231,6 @@ help:
 	@echo "  dist                       - Build the release packs into $(DIST_DIR)."
 	@echo "  clean-dist                 - Remove the staged distributions and their zips."
 	@echo "  check-licenses             - Check that LICENSE.txt lists exactly the modules the packs link."
-	@echo "  check-license-headers      - Check the license headers of the files changed since BASE_REF (default origin/main)."
 	@echo "  integration-test           - Run integration tests against PostgreSQL (use test=TestName to filter)."
 	@echo "  integration-test-sqlite    - Run integration tests against the inbuilt database (use test=TestName to filter)."
 	@echo "  integration-test-mysql     - Run integration tests against MySQL (use test=TestName to filter)."
@@ -238,7 +242,7 @@ help:
 	@echo "  lint                       - Run golangci-lint."
 	@echo "  help                       - Show this help message."
 
-.PHONY: all clean build dist clean-dist check-licenses check-license-headers _dist_one _dist_metadata lint lint-all help integration-test integration-test-sqlite integration-test-mysql integration-test-mssql integration-test-oracle mq-integration-test unit-test unit-test-coverage
+.PHONY: all clean build dist clean-dist check-licenses _dist_one _dist_metadata lint lint-all help integration-test integration-test-sqlite integration-test-mysql integration-test-mssql integration-test-oracle mq-integration-test unit-test unit-test-coverage
 
 .PHONY: go_install_tool golangci-lint
 

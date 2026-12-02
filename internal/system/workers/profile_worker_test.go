@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,8 @@ import (
 
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
+	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -83,6 +86,24 @@ func workerProfile(t *testing.T, db *sql.DB, id, userID, attrs string, age time.
 	return *p
 }
 
+// schemaAttribute adds an attribute to the schema of the worker tests. A merge leaves out the values of
+// attributes the schema does not define. subAttrs names the sub-attributes of an object attribute.
+func schemaAttribute(t *testing.T, db *sql.DB, name, valueType, appID string, subAttrs ...string) {
+	t.Helper()
+	subs := make([]schemaModel.SubAttribute, 0, len(subAttrs))
+	for _, sub := range subAttrs {
+		subs = append(subs, schemaModel.SubAttribute{AttributeID: "attr-" + appID + sub, AttributeName: sub})
+	}
+	subsJSON, err := json.Marshal(subs)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO profile_schema
+		(attribute_id, org_id, attribute_name, display_name, value_type, merge_strategy,
+		application_identifier, mutability, scope, sub_attributes)
+		VALUES (?, 'org-id-tenant', ?, ?, ?, 'combine', ?, 'readWrite', ?, ?)`,
+		"attr-"+appID+name, name, name, valueType, appID, strings.SplitN(name, ".", 2)[0], string(subsJSON))
+	require.NoError(t, err)
+}
+
 func workerRule(t *testing.T, db *sql.DB, id, property string, priority int, active bool) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO profile_schema
@@ -91,6 +112,8 @@ func workerRule(t *testing.T, db *sql.DB, id, property string, priority int, act
 		VALUES (?, 'org-id-tenant', ?, ?, 'string', 'combine', '', 'readWrite', 'identity_attributes')`,
 		id, property, property)
 	require.NoError(t, err)
+	// The row is written directly, so drop the cached schema that the store would not invalidate.
+	schemaStore.InvalidateProfileSchemaCache()
 	_, err = db.Exec(`INSERT INTO unification_rules
 		(rule_id, org_id, rule_name, property_name, property_id, priority, is_active)
 		VALUES (?, 'org-id-tenant', ?, ?, ?, ?, ?)`, id, id, property, id, priority, active)
@@ -102,6 +125,8 @@ func TestUnificationUserIDPrecedesRulesAndPreservesApplicationData(t *testing.T)
 	workerProfile(t, db, "rule-match", "different-user", `{"email":"shared"}`, 2*time.Hour)
 	workerProfile(t, db, "user-match", "same-user", `{"email":"different"}`, time.Hour)
 	incoming := workerProfile(t, db, "incoming", "same-user", `{"email":"shared"}`, 0)
+	schemaAttribute(t, db, "application_data.language", "string", "existing-app")
+	schemaAttribute(t, db, "application_data.theme", "string", "new-app")
 	// A user-ID match must not even depend on reading the rules table.
 	_, err := db.Exec(`DROP TABLE unification_rules`)
 	require.NoError(t, err)

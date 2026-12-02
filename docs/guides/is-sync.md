@@ -39,7 +39,7 @@ Fired on every successful login.
 | Scenario | Action |
 |---|---|
 | Cookie present + anonymous profile + existing permanent profile (different) | Attaches `userId` to the anonymous profile, drops the identity attributes the permanent profile has a value for, and enqueues for unification. Worker merges anonymous into permanent via `system:user_id_match`. |
-| Cookie present + anonymous profile + no permanent profile | Promotes the anonymous profile to permanent by attaching `userId` |
+| Cookie present + anonymous profile + no permanent profile | Fetches the attributes of the user from IS, and makes the anonymous profile the permanent profile of the user with them (see below) |
 | Cookie present + already the user's profile | No-op |
 | No cookie | No-op (logged) |
 
@@ -53,6 +53,38 @@ Fired when one or more claims are updated for a user in IS.
 2. Translates IS claim URIs to CDD attribute key paths
 3. Merges the new values into `identity_attributes`
 4. Saves the updated profile
+
+When the user has no permanent profile, the event carries only the changed claims. CDD fetches the
+attributes of the user from IS (see below), sets the changed claims over them, and creates the
+permanent profile of the user with them. If IS cannot return the user, CDD creates nothing and
+answers 404.
+
+---
+
+### Users without a permanent profile
+
+A user who existed before CDD was enabled never had a `POST_ADD_USER` event, so CDD has no
+permanent profile for them and none of their attributes. A sign-in with a cookie and a claim update
+are the events that reach CDD for such a user, and neither carries all the attributes. An application
+can also link an anonymous profile to such a user with `POST /profiles/link`. To create a complete
+permanent profile, CDD reads the user from IS:
+
+1. Gets a token of the organization with the scopes `internal_claim_meta_view` and
+   `internal_user_mgt_view`. The CDD client in IS must be authorized for both. Without
+   `internal_user_mgt_view`, IS returns 403, and CDD creates no permanent profile.
+2. Reads the user: `GET /t/{org}/scim2/Users/{userId}`.
+3. Maps the SCIM attributes to IS claims with the SCIM claim mappings of the organization, which it
+   caches for five minutes. Group and role memberships are not mapped, and neither are identity
+   claims (`http://wso2.org/claims/identity/*`, such as `accountLocked` or
+   `lastPasswordUpdateTime`), which describe the account rather than the user. SCIM has no way to
+   leave them out of the user, as they share the `urn:scim:wso2:schema` extension with user
+   attributes such as `country`.
+
+If IS cannot return the user, or the user belongs to a sub organization (CDD cannot read users there
+yet), CDD logs a warning and creates no permanent profile, so it never holds a profile with part of
+the attributes of a user. The next sign-in or claim update tries again. A link gets `CDS-11019` (404)
+when IS has no such user, and a 500 (`CDS-15117` in the log) when CDD cannot read the user. Each fetch adds IS
+calls before IS gets the reply of CDD, or the application gets the reply of the link.
 
 ---
 

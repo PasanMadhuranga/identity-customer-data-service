@@ -353,11 +353,24 @@ func TestDeleteAttributesByScopeAndWholeSchema(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got)
 
+	// The values of the deleted attributes are still being removed, so the name cannot be used again yet.
+	_, err = env.svc.AddProfileSchemaAttributesForScope(env.ctx, []model.ProfileSchemaAttribute{trait("traits.city")},
+		constants.Traits, env.orgID)
+	_ = requireClientErr(t, err, http.StatusConflict)
+	env.finishPurges(t)
+
 	env.add(t, constants.Traits, trait("traits.city"))
 	require.NoError(t, env.svc.DeleteProfileSchema(env.ctx, env.orgID))
 	byName, err := env.svc.GetProfileSchemaAttributeByName(env.ctx, "traits.city", env.orgID)
 	require.NoError(t, err)
 	assert.Nil(t, byName)
+}
+
+// finishPurges removes the pending purges, as the purge worker does once it has removed the values.
+func (e *schemaEnv) finishPurges(t *testing.T) {
+	t.Helper()
+	_, err := e.db.Exec(`DELETE FROM background_jobs`)
+	require.NoError(t, err)
 }
 
 func TestSchemaWritesAreRefusedInASubOrganization(t *testing.T) {

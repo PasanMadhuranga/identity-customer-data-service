@@ -723,6 +723,10 @@ var DeleteBlockingKeysSQL = newQuery("CDS-IDR-01",
 var DeleteBlockingKeysByAttributeSQL = newQuery("CDS-IDR-02",
 	`DELETE FROM blocking_keys WHERE org_id = $1 AND attribute_name = $2`)
 
+// IRGetBlockingKeyAttributes lists the attributes that have blocking keys in an org.
+var IRGetBlockingKeyAttributes = newQuery("CDS-IDR-26",
+	`SELECT DISTINCT attribute_name FROM blocking_keys WHERE org_id = $1`)
+
 // IRGetProfilesForOrgAfter walks an org's profiles by key rather than by offset. OFFSET
 // pagination re-runs the query for each page, so a profile inserted with a lower id while
 // the scan is in flight shifts every later row back one place and one row is never read —
@@ -897,3 +901,129 @@ var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
 				     profile_id_2 = CASE WHEN profile_id_2 = $2 THEN $3 ELSE profile_id_2 END
 				 WHERE org_id = $1 AND ($2 IN (profile_id_1, profile_id_2))
 				   AND profile_id_1 != $3 AND profile_id_2 != $3`)
+
+// The statements of the background jobs: durable work, such as the purge of the values of deleted schema
+// attributes, that one node at a time runs under a lease, with its progress stored.
+
+const backgroundJobColumns = `job_id, job_type, job_key, org_id, primary_org_id, status, payload, progress,
+	generation, run_generation, attempts, last_error, not_before, lease_owner, lease_until, created_at, updated_at`
+
+// InsertBackgroundJob records a new pending job.
+var InsertBackgroundJob = newQuery("CDS-JOB-01",
+	`INSERT INTO background_jobs (job_id, job_type, job_key, org_id, primary_org_id, status, payload, generation,
+	attempts, not_before, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'pending', $6, 1, 0, $7, $7, $7)`)
+
+// LockBackgroundJobByKey locks the job of a type and key until the transaction ends, so that a request for the
+// same work merges into it. The inbuilt database takes its write lock when the transaction begins.
+var LockBackgroundJobByKey = newQuery("CDS-JOB-02",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2 FOR UPDATE`,
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2`)
+
+// MergeBackgroundJob merges a request into a job: it takes the new payload, and the next generation, so that a
+// run that started before it runs again.
+var MergeBackgroundJob = newQuery("CDS-JOB-03",
+	`UPDATE background_jobs SET payload = $1, generation = generation + 1, status = 'pending', attempts = 0,
+	last_error = NULL, not_before = $2, updated_at = $2 WHERE job_id = $3`)
+
+// GetBackgroundJobs returns every job. A job is removed when it is done, so the table is small.
+var GetBackgroundJobs = newQuery("CDS-JOB-04",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY created_at`)
+
+// GetBackgroundJobsOfTree returns the jobs of a type for the organizations under a primary organization.
+var GetBackgroundJobsOfTree = newQuery("CDS-JOB-05",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE primary_org_id = $1 AND job_type = $2
+	ORDER BY created_at`)
+
+// LockBackgroundJob locks a job until the transaction ends.
+var LockBackgroundJob = newQuery("CDS-JOB-06",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1 FOR UPDATE`,
+	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1`)
+
+// UpdateBackgroundJobRun sets the lease, the progress and the generation of the run of a job.
+var UpdateBackgroundJobRun = newQuery("CDS-JOB-07",
+	`UPDATE background_jobs SET lease_owner = $1, lease_until = $2, progress = $3, run_generation = $4,
+	updated_at = $5 WHERE job_id = $6`)
+
+// UpdateBackgroundJobPayload sets the payload of a job, as when part of its work is cancelled.
+var UpdateBackgroundJobPayload = newQuery("CDS-JOB-08",
+	`UPDATE background_jobs SET payload = $1, updated_at = $2 WHERE job_id = $3`)
+
+// FailBackgroundJob records a failed run: the job is tried again after not_before, from its progress, or stops as
+// failed. The generation of the run is kept, so a request merged before the failure still makes it run again.
+var FailBackgroundJob = newQuery("CDS-JOB-09",
+	`UPDATE background_jobs SET status = $1, attempts = $2, last_error = $3, not_before = $4, lease_owner = NULL,
+	lease_until = NULL, updated_at = $5 WHERE job_id = $6`)
+
+// RestartBackgroundJob makes a job run again from the beginning, when a request merged into it during a run.
+var RestartBackgroundJob = newQuery("CDS-JOB-10",
+	`UPDATE background_jobs SET progress = NULL, run_generation = NULL, lease_owner = NULL, lease_until = NULL,
+	updated_at = $1 WHERE job_id = $2`)
+
+// MarkBackgroundJobDone records that a job did all its work. The row is kept for a while, so that every node sees
+// the job end at its next check before the row goes.
+var MarkBackgroundJobDone = newQuery("CDS-JOB-13",
+	`UPDATE background_jobs SET status = 'done', progress = NULL, lease_owner = NULL, lease_until = NULL,
+	updated_at = $1 WHERE job_id = $2`)
+
+// DeleteDoneBackgroundJobs removes the jobs that were done before $1.
+var DeleteDoneBackgroundJobs = newQuery("CDS-JOB-14",
+	`DELETE FROM background_jobs WHERE status = 'done' AND updated_at < $1`)
+
+// DeleteBackgroundJob removes a job that is cancelled.
+var DeleteBackgroundJob = newQuery("CDS-JOB-11",
+	`DELETE FROM background_jobs WHERE job_id = $1`)
+
+// ProbeBackgroundJobs reports, in present, whether the job table exists, as a database created before the table
+// was added does not. It asks the catalog rather than the table, so a missing table is not logged as an error by
+// the database.
+var ProbeBackgroundJobs = newQuery("CDS-JOB-12",
+	`SELECT to_regclass('background_jobs') IS NOT NULL AS present`,
+	`SELECT COUNT(*) AS present FROM sqlite_master WHERE type = 'table' AND name = 'background_jobs'`)
+
+// The statements of the attribute purge, a background job that removes the values of deleted schema attributes
+// from the profiles.
+
+// ListProfilesForAttributePurge returns up to $3 profiles of org $1 after profile $2, in profile ID order. Merged
+// profiles are included: their rows hold values too.
+var ListProfilesForAttributePurge = newQuery("CDS-APG-08",
+	`SELECT profile_id, traits, identity_attributes FROM profiles
+	WHERE org_id = $1 AND profile_id > $2
+	ORDER BY profile_id
+	LIMIT $3`)
+
+// ListProfileIDsForAttributePurge returns up to $3 profile IDs of org $1 after profile $2, in profile ID order.
+// The purge of application data walks the profiles with it, and reads the application data of each batch by ID.
+var ListProfileIDsForAttributePurge = newQuery("CDS-APG-16",
+	`SELECT profile_id FROM profiles
+	WHERE org_id = $1 AND profile_id > $2
+	ORDER BY profile_id
+	LIMIT $3`)
+
+// ListApplicationDataForAttributePurge returns the application data of application $1 of the profiles in the IN
+// list %s. A join of the two tables ordered by profile ID made PostgreSQL read the profiles from the start on
+// every batch.
+var ListApplicationDataForAttributePurge = newQuery("CDS-APG-09",
+	`SELECT profile_id, application_data FROM application_data WHERE app_id = $1 AND profile_id IN (%s)`)
+
+// GetProfileAttributesForPurge reads the attributes of one profile, after its reference is locked.
+var GetProfileAttributesForPurge = newQuery("CDS-APG-10",
+	`SELECT traits, identity_attributes FROM profiles WHERE profile_id = $1 AND org_id = $2`)
+
+// UpdateProfileAttributesForPurge writes back the attributes of one profile without the purged values. The update
+// time is kept: the profile did not change for its users.
+var UpdateProfileAttributesForPurge = newQuery("CDS-APG-11",
+	`UPDATE profiles SET traits = $1, identity_attributes = $2 WHERE profile_id = $3 AND org_id = $4`)
+
+// GetApplicationDataForPurge reads the application data of one application of one profile.
+var GetApplicationDataForPurge = newQuery("CDS-APG-12",
+	`SELECT application_data FROM application_data WHERE profile_id = $1 AND app_id = $2`)
+
+// UpdateApplicationDataForPurge writes back the application data of one application without the purged values.
+var UpdateApplicationDataForPurge = newQuery("CDS-APG-13",
+	`UPDATE application_data SET application_data = $1 WHERE profile_id = $2 AND app_id = $3`)
+
+// GetStaleIdentityClaimNames returns the names of the identity attributes the identity server no longer reports,
+// before they are deleted. The %s is the NOT IN list.
+var GetStaleIdentityClaimNames = newQuery("CDS-APG-14",
+	`SELECT attribute_name FROM profile_schema WHERE org_id = $1 AND scope = 'identity_attributes'
+	AND attribute_id NOT IN (%s)`)

@@ -220,6 +220,66 @@ func TestSystemIdentityAttributesSkipTheMutabilityCheck(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestValidateProfileAgainstSchemaSkipsUnchangedStoredValuesOnUpdate(t *testing.T) {
+	require.NoError(t, log.Init("ERROR"))
+	existing := profileModel.Profile{
+		IdentityAttributes: map[string]interface{}{"email": "a@acme.io", "removed_claim": "x"},
+		Traits:             map[string]interface{}{"deleted": "x", "age": "not-a-number", "system": "s"},
+		ApplicationData: []profileModel.ApplicationData{
+			{AppID: "app-1", AppSpecificData: map[string]interface{}{"deleted_setting": "x"}},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		request  profileModel.ProfileRequest
+		fails    bool
+		contains string
+	}{
+		{"a deleted trait left as stored", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"deleted": "x", "vip": true}}, false, ""},
+		{"a deleted trait changed", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"deleted": "y"}}, true, "not defined in schema"},
+		{"an unknown trait sent as null that was never stored", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"never_stored": nil}}, true, "not defined in schema"},
+		{"a value of the wrong type left as stored", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"age": "not-a-number"}}, false, ""},
+		{"a value changed to the wrong type", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"age": "still-not-a-number"}}, true, "type mismatch"},
+		{"a read-only attribute left as stored", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"system": "s"}}, false, ""},
+		{"a read-only attribute changed", profileModel.ProfileRequest{
+			Traits: map[string]interface{}{"system": "t"}}, true, "read-only"},
+		{"a removed identity attribute left as stored, with a changed claim", profileModel.ProfileRequest{
+			IdentityAttributes: map[string]interface{}{"email": "b@acme.io", "removed_claim": "x"}}, false, ""},
+		{"a deleted application data attribute left as stored", profileModel.ProfileRequest{
+			ApplicationData: map[string]interface{}{
+				"app-1": map[string]interface{}{"deleted_setting": "x", "theme": "dark"}}}, false, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateProfileAgainstSchema(tc.request, existing, testSchema(), true)
+
+			if tc.fails {
+				clientError := requireProfileClientError(t, err)
+				assert.Contains(t, clientError.Description, tc.contains)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestValidateProfileAgainstSchemaChecksEveryValueOnCreate(t *testing.T) {
+	require.NoError(t, log.Init("ERROR"))
+
+	err := ValidateProfileAgainstSchema(profileModel.ProfileRequest{Traits: map[string]interface{}{"deleted": "x"}},
+		profileModel.Profile{Traits: map[string]interface{}{"deleted": "x"}}, testSchema(), false)
+
+	clientError := requireProfileClientError(t, err)
+	assert.Contains(t, clientError.Description, "not defined in schema")
+}
+
 func TestValuesEqualForMutabilityTreatsEqualNumbersAsEqual(t *testing.T) {
 	assert.True(t, valuesEqualForMutability(1, int64(1)))
 	assert.True(t, valuesEqualForMutability(int32(2), 2))

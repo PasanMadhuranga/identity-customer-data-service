@@ -28,12 +28,16 @@ import (
 	"strings"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/client"
+	dbModel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
 	"github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
@@ -54,6 +58,7 @@ func valueTuples(rows [][]interface{}) (string, []interface{}) {
 // AddProfileSchemaAttributesForScope adds multiple profile schema attributes.
 func AddProfileSchemaAttributesForScope(ctx context.Context,
 	attrs []model.ProfileSchemaAttribute, scope, orgID string) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	logger := log.GetLogger()
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	if err != nil {
@@ -298,10 +303,8 @@ func GetProfileSchemaAttributeByName(ctx context.Context,
 	return attr, nil
 }
 
-// GetProfileSchemaAttributesForOrg retrieves all profile schema attributes for a given organization.
-func GetProfileSchemaAttributesForOrg(ctx context.Context, orgID string) ([]model.ProfileSchemaAttribute, error) {
-	// An organization that CDS does not know gets an empty key, which matches no row.
-
+// loadProfileSchemaAttributesForOrg reads all profile schema attributes of the organization.
+func loadProfileSchemaAttributesForOrg(ctx context.Context, orgID string) ([]model.ProfileSchemaAttribute, error) {
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()
 	if err != nil {
@@ -380,6 +383,7 @@ func GetProfileSchemaAttributesByIDs(ctx context.Context,
 
 // DeleteProfileSchemaAttributeByID deletes a specific profile schema attribute by its ID for a given organization.
 func DeleteProfileSchemaAttributeByID(ctx context.Context, orgID, attributeID string) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -418,6 +422,7 @@ func DeleteProfileSchemaAttributeByID(ctx context.Context, orgID, attributeID st
 
 // DeleteProfileSchemaAttributes deletes all profile schema attributes for a given organization and scope.
 func DeleteProfileSchemaAttributes(ctx context.Context, orgID, scope string) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -458,6 +463,7 @@ func DeleteProfileSchemaAttributes(ctx context.Context, orgID, scope string) err
 // transaction.
 func PatchProfileSchemaAttributesForScope(ctx context.Context,
 	orgID string, scope string, updates []model.ProfileSchemaAttribute) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	logger := log.GetLogger()
@@ -577,6 +583,7 @@ func PatchProfileSchemaAttributesForScope(ctx context.Context,
 
 // DeleteProfileSchema deletes all profile schema attributes for a given organization.
 func DeleteProfileSchema(ctx context.Context, orgID string) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	// An organization that CDS does not know gets an empty key, which matches no row.
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -649,6 +656,7 @@ func mapRowToProfileAttribute(row map[string]interface{}) model.ProfileSchemaAtt
 // transaction: it updates existing rows in place, so their IDs and dependent rows stay, inserts new ones and
 // deletes the attributes that are no longer present.
 func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute) error {
+	defer invalidateOwnedSchema(ctx, orgID)
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	logger := log.GetLogger()
 	if err != nil {
@@ -662,6 +670,18 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 		return serverError
 	}
 	defer func() { _ = dbClient.Close() }()
+
+	// A removed identity attribute leaves its values on the profiles; an attribute purge job removes them. It
+	// covers the organizations under the primary organization, which inherit the identity attributes. Without the
+	// job table, the sync works as before and the values stay. The check runs before the transaction, since a
+	// failed statement aborts a PostgreSQL transaction.
+	recordPurge := jobs.Available(ctx)
+	primaryOrgID := orgID
+	if recordPurge {
+		if primaryOrgID, err = purge.PrimaryOrgID(ctx, orgID); err != nil {
+			return err
+		}
+	}
 
 	tx, err := dbClient.BeginTxContext(ctx)
 	if err != nil {
@@ -684,6 +704,7 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 	// in unification_rules (ON DELETE CASCADE) and any other dependent tables.
 	var rows [][]interface{}
 	incomingIDs := make([]string, 0, len(attrs))
+	incomingNames := make([]string, 0, len(attrs))
 
 	for _, attr := range attrs {
 		canonicalJSON, _ := json.Marshal(attr.CanonicalValues)
@@ -691,6 +712,7 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 		attrKey := extractClaimKeyFromURI(attr.AttributeName)
 		attr.AttributeName = attrKey
 		incomingIDs = append(incomingIDs, attr.AttributeID)
+		incomingNames = append(incomingNames, attrKey)
 
 		rows = append(rows, []interface{}{
 			orgID,
@@ -736,6 +758,21 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			notInPlaceholders[i] = fmt.Sprintf("$%d", i+2)
 			deleteArgs = append(deleteArgs, id)
 		}
+		if recordPurge {
+			err = recordIdentityAttributePurge(dbModel.ContextWithTx(ctx, tx), dbClient, orgID, primaryOrgID,
+				strings.Join(notInPlaceholders, ","), deleteArgs, incomingNames)
+			if err != nil {
+				errorMsg := fmt.Sprintf(
+					"Failed to record the removal of the values of stale identity attributes for organization: %s",
+					orgID)
+				logger.Debug(errorMsg, log.Error(err))
+				return errors.NewServerError(errors.ErrorMessage{
+					Code:        errors.SyncProfileSchema.Code,
+					Message:     errors.SyncProfileSchema.Message,
+					Description: errorMsg,
+				}, err)
+			}
+		}
 		staleDeleteQuery := scripts.DeleteStaleIdentityClaimsForProfileSchema.Format(
 			strings.Join(notInPlaceholders, ","))
 		if _, err = tx.ExecContext(ctx, staleDeleteQuery, deleteArgs...); err != nil {
@@ -761,7 +798,28 @@ func UpsertIdentityAttributes(ctx context.Context, orgID string, attrs []model.P
 			Description: errorMsg,
 		}, err)
 	}
+	jobs.Wake()
 	return nil
+}
+
+// recordIdentityAttributePurge records the purge of the values of the identity attributes the identity server
+// no longer reports, before they are deleted, and cancels the purge of those it reports again: it owns their
+// values and sends them anew. notIn is the NOT IN list of the reported attribute IDs, and args its arguments
+// after the org ID.
+func recordIdentityAttributePurge(ctx context.Context, dbClient client.DBClientInterface, orgID, primaryOrgID,
+	notIn string, args []interface{}, reported []string) error {
+	results, err := dbClient.ExecuteQueryContext(ctx, scripts.GetStaleIdentityClaimNames.Format(notIn), args...)
+	if err != nil {
+		return err
+	}
+	stale := make([]string, 0, len(results))
+	for _, row := range results {
+		stale = append(stale, rows.String(row, "attribute_name"))
+	}
+	if _, err := purge.Record(ctx, orgID, primaryOrgID, constants.IdentityAttributes, "", stale); err != nil {
+		return err
+	}
+	return purge.Cancel(ctx, primaryOrgID, constants.IdentityAttributes, reported)
 }
 
 func extractClaimKeyFromURI(uri string) string {

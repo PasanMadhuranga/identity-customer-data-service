@@ -1,0 +1,65 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+package service
+
+import (
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+)
+
+func TestSchemaChangesAreReported(t *testing.T) {
+	env := newSchemaEnv(t)
+	var mu sync.Mutex
+	var changed []string
+	RegisterSchemaChangeFunc(func(orgID string) {
+		mu.Lock()
+		defer mu.Unlock()
+		changed = append(changed, orgID)
+	})
+	t.Cleanup(func() { RegisterSchemaChangeFunc(nil) })
+	take := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := changed
+		changed = nil
+		return got
+	}
+
+	stored := env.add(t, constants.Traits, trait("traits.city"))
+	assert.Equal(t, []string{env.orgID}, take(), "add")
+
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID, constants.Traits))
+	assert.Equal(t, []string{env.orgID}, take(), "delete")
+
+	env.add(t, constants.Traits, trait("traits.tier"))
+	take()
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributesByScope(env.ctx, env.orgID, constants.Traits))
+	assert.Equal(t, []string{env.orgID}, take(), "delete by scope")
+
+	// A write that fails changes nothing.
+	_, err := env.db.Exec(`INSERT INTO organizations (org_id, org_handle, primary_org_id, status)
+		VALUES ('sub-org', 'sub', $1, 'ACTIVE')`, env.orgID)
+	require.NoError(t, err)
+	require.Error(t, env.svc.DeleteProfileSchema(env.ctx, "sub-org"))
+	assert.Empty(t, take(), "failed write")
+}

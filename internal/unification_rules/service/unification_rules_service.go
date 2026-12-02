@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
@@ -313,7 +314,23 @@ func (urs *UnificationRuleService) PatchUnificationRule(ctx context.Context,
 			}, http.StatusBadRequest)
 		}
 	}
-	return store.PatchUnificationRule(ctx, ruleID, orgID, updatedRule)
+	if err := store.PatchUnificationRule(ctx, ruleID, orgID, updatedRule); err != nil {
+		return err
+	}
+	notifyIfShared(ctx, SharedRuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: updatedRule.PropertyName,
+		KeyShapeChanged: keyShapeChanged(existingRules, ruleID, updatedRule)})
+	return nil
+}
+
+// keyShapeChanged reports whether the patch changes the attribute type or the method of the rule,
+// which decide the shape of the keys that the rule writes.
+func keyShapeChanged(existingRules []model.UnificationRule, ruleID string, updated model.UnificationRule) bool {
+	for _, rule := range existingRules {
+		if rule.RuleID == ruleID {
+			return rule.AttributeType != updated.AttributeType || rule.UnificationMethod != updated.UnificationMethod
+		}
+	}
+	return false
 }
 
 // DeleteUnificationRule deletes a unification rule of the organization and its sharing policies.
@@ -325,10 +342,64 @@ func (urs *UnificationRuleService) DeleteUnificationRule(ctx context.Context, ru
 	if err != nil || rule == nil {
 		return err
 	}
+	shared, err := sharingService.IsShared(ctx, model.SharingResourceType, ruleID, orgID)
+	if err != nil {
+		return err
+	}
 	if err := store.DeleteUnificationRule(ctx, ruleID, orgID); err != nil {
 		return err
 	}
+	// The rule no longer runs anywhere, even when its policies are not yet removed.
+	if shared {
+		defer sharedRuleChanged(SharedRuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: rule.PropertyName,
+			Deleted: true})
+	}
 	return sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, ruleID)
+}
+
+// SharedRuleChange is a change of a unification rule that has a sharing policy, so the change can
+// change the rules that run in the sub organizations.
+type SharedRuleChange struct {
+	OrgID        string
+	RuleID       string
+	PropertyName string
+	// KeyShapeChanged says that the attribute type or the method of the rule changed, which decide
+	// the shape of the keys that the rule writes.
+	KeyShapeChanged bool
+	// Deleted says that the rule was deleted.
+	Deleted bool
+}
+
+// sharedRuleChangeFunc is called after a shared rule changes. It is set at startup via
+// RegisterSharedRuleChangeFunc to avoid import cycles.
+var sharedRuleChangeFunc atomic.Pointer[func(SharedRuleChange)]
+
+// RegisterSharedRuleChangeFunc sets the callback for a change of a shared rule. A nil function removes it.
+func RegisterSharedRuleChangeFunc(fn func(SharedRuleChange)) {
+	if fn == nil {
+		sharedRuleChangeFunc.Store(nil)
+		return
+	}
+	sharedRuleChangeFunc.Store(&fn)
+}
+
+func sharedRuleChanged(change SharedRuleChange) {
+	if fn := sharedRuleChangeFunc.Load(); fn != nil {
+		(*fn)(change)
+	}
+}
+
+// notifyIfShared reports the change when the rule is shared. A rule that is not shared runs only
+// in its own organization.
+func notifyIfShared(ctx context.Context, change SharedRuleChange) {
+	shared, err := sharingService.IsShared(ctx, model.SharingResourceType, change.RuleID, change.OrgID)
+	if err != nil {
+		log.GetLogger().Error(fmt.Sprintf("Failed to check whether rule '%s' is shared. It is reported as "+
+			"shared.", change.RuleID), log.Error(err))
+	}
+	if shared || err != nil {
+		sharedRuleChanged(change)
+	}
 }
 
 // findEffectiveAttribute returns the attribute with the name from the effective schema of the

@@ -218,9 +218,13 @@ func newOutboundHTTPClient(tlsCfg config.TLSConfig) (*http.Client, error) {
 // If system app grant is enabled, it uses system_app_grant
 // Otherwise, it falls back to client_credentials per org.
 func (c *IdentityClient) FetchToken(orgHandle string) (string, error) {
+	return c.fetchTokenWithScope(orgHandle, managementAPIScope)
+}
+
+// fetchTokenWithScope obtains a token of the organization with the given scope.
+func (c *IdentityClient) fetchTokenWithScope(orgHandle, scope string) (string, error) {
 	logger := log.GetLogger()
 	authCfg := config.GetCDSRuntime().Config.AuthServer
-	scope := managementAPIScope
 
 	if authCfg.IsSystemAppGrantEnabled {
 		logger.Debug(fmt.Sprintf("Fetching token using system_app_grant for org: %s", orgHandle))

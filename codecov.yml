@@ -54,4 +54,3 @@ ignore:
   - "api/**"
   - "docs/**"
   - "dbscripts/**"
-  - "scripts/**"

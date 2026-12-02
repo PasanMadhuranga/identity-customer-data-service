@@ -22,6 +22,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -103,6 +104,7 @@ func CreateOrgAccess(ctx context.Context, primary orgModel.Organization,
 	if err := store.CreatePolicy(ctx, p); err != nil {
 		return nil, err
 	}
+	orgAccessChanged(primary.OrgID)
 	resp := toOrgAccessResponse(p)
 	return &resp, nil
 }
@@ -162,6 +164,7 @@ func UpdateOrgAccess(ctx context.Context, primary orgModel.Organization, policyI
 	if err := store.ReplaceTargets(ctx, p.PolicyID, targets); err != nil {
 		return nil, err
 	}
+	orgAccessChanged(primary.OrgID)
 	resp := toOrgAccessResponse(*p)
 	return &resp, nil
 }
@@ -172,7 +175,11 @@ func DeleteOrgAccess(ctx context.Context, primary orgModel.Organization, policyI
 	if err != nil {
 		return err
 	}
-	return store.DeletePolicy(ctx, p.PolicyID)
+	if err := store.DeletePolicy(ctx, p.PolicyID); err != nil {
+		return err
+	}
+	orgAccessChanged(primary.OrgID)
+	return nil
 }
 
 // requireSyncedTree returns an error until the organization tree is synced at least once.
@@ -215,5 +222,24 @@ func toOrgAccessResponse(p model.Policy) model.OrgAccessResponse {
 		OwningOrgID:     p.OwningOrgID,
 		InitiatingOrgID: p.InitiatingOrgID,
 		ChildOrgs:       ToChildOrgs(p.Targets),
+	}
+}
+
+// orgAccessChangeFunc is called after the organization access of a primary organization changes. It is
+// set at startup via RegisterOrgAccessChangeFunc to avoid import cycles.
+var orgAccessChangeFunc atomic.Pointer[func(primaryOrgID string)]
+
+// RegisterOrgAccessChangeFunc sets the callback for a change of the organization access. A nil function removes it.
+func RegisterOrgAccessChangeFunc(fn func(primaryOrgID string)) {
+	if fn == nil {
+		orgAccessChangeFunc.Store(nil)
+		return
+	}
+	orgAccessChangeFunc.Store(&fn)
+}
+
+func orgAccessChanged(primaryOrgID string) {
+	if fn := orgAccessChangeFunc.Load(); fn != nil {
+		(*fn)(primaryOrgID)
 	}
 }

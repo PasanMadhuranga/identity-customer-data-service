@@ -36,11 +36,11 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileService "github.com/wso2/identity-customer-data-service/internal/profile/service"
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
-	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
@@ -485,20 +485,6 @@ func TestLinkProfile(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, malformed.Code)
 }
 
-func TestLinkProfileRefusesAUserWithNoPermanentProfile(t *testing.T) {
-	env := newProfileHandlerEnv(t)
-	anonymous := env.createProfile(t, "Colombo")
-
-	recorder := env.call(t, env.h.LinkProfile, http.MethodPost, env.auth.ValidToken, "",
-		fmt.Sprintf(`{"profile_id":%q,"user_id":"unknown-user"}`, anonymous.ProfileID), nil)
-
-	require.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), errors2.NoPermanentProfile.Code)
-	stored, err := env.svc.GetProfile(env.ctx, anonymous.ProfileID, env.orgID)
-	require.NoError(t, err)
-	assert.Empty(t, stored.UserID, "the anonymous profile stays anonymous")
-}
-
 func TestProfileHandlersRequireAuthentication(t *testing.T) {
 	env := newProfileHandlerEnv(t)
 	created := env.createProfile(t, "Colombo")
@@ -556,4 +542,35 @@ func TestProfileHandlersRefuseAnOrganizationWithoutCDS(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, recorder.Code)
 		})
 	}
+}
+
+// TestReadsHideTheValuesOfAnAttributeBeingPurged covers a trait deleted from the schema whose values the purge
+// worker has not removed yet. A caller that reads whole profiles gets neither the value nor a profile selected
+// by it.
+func TestReadsHideTheValuesOfAnAttributeBeingPurged(t *testing.T) {
+	env := newProfileHandlerEnv(t)
+	env.markConsoleSystemApp(t)
+	created, err := env.svc.CreateProfile(env.ctx, model.ProfileRequest{
+		Traits: map[string]interface{}{"city": "Colombo", "age": 30}}, env.orgID)
+	require.NoError(t, err)
+	purge.SetPending([]purge.Task{{Scope: constants.Traits, AttributeNames: []string{"traits.age"}}},
+		func(purge.Task) []string { return []string{env.orgID} })
+	t.Cleanup(func() { purge.SetPending(nil, nil) })
+
+	found := env.call(t, env.h.GetProfile, http.MethodGet, env.auth.ValidToken, "", "", profileIDOf(created.ProfileID))
+	require.Equal(t, http.StatusOK, found.Code, found.Body.String())
+	assert.Equal(t, map[string]interface{}{"city": "Colombo"}, decodeProfile(t, found).Traits)
+
+	listed := env.call(t, env.h.GetAllProfiles, http.MethodGet, env.auth.ValidToken,
+		"?attributes=traits.*&filter=traits.age+eq+30", "", nil)
+	require.Equal(t, http.StatusOK, listed.Code, listed.Body.String())
+	var page model.ProfileListAPIResponse
+	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &page))
+	assert.Empty(t, page.Items, "a filter on the value being removed selects no profile")
+
+	all := env.call(t, env.h.GetAllProfiles, http.MethodGet, env.auth.ValidToken, "?attributes=traits.*", "", nil)
+	require.Equal(t, http.StatusOK, all.Code, all.Body.String())
+	require.NoError(t, json.Unmarshal(all.Body.Bytes(), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, map[string]interface{}{"city": "Colombo"}, page.Items[0].Traits)
 }

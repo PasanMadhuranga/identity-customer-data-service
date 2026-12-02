@@ -114,6 +114,16 @@ var (
 		Message: "Error while persisting the service credentials of the organization.",
 	}
 
+	GetUserClaimsFailed = ErrorMessage{
+		Code:    errorPrefix + "15116",
+		Message: "Error while fetching the attributes of a user from the identity server.",
+	}
+
+	LinkUserUnverified = ErrorMessage{
+		Code:    errorPrefix + "15117",
+		Message: "Error while verifying the user of a profile link with the identity server.",
+	}
+
 	AddUnificationRule = ErrorMessage{
 		Code:    errorPrefix + "15201",
 		Message: "Error while adding unification rules.",
@@ -296,11 +306,10 @@ var (
 		Description: "The identity attributes of a profile linked to a user come from the identity provider",
 	}
 
-	NoPermanentProfile = ErrorMessage{
-		Code:    errorPrefix + "11019",
-		Message: "User has no permanent profile.",
-		Description: "No permanent profile exists for the given user_id. A profile can only be linked to a user " +
-			"that the identity provider has synced",
+	LinkUserNotFound = ErrorMessage{
+		Code:        errorPrefix + "11019",
+		Message:     "User not found.",
+		Description: "The identity provider has no user with the given user_id",
 	}
 
 	UnificationRuleNotFound = ErrorMessage{
@@ -355,6 +364,11 @@ var (
 	AttributeUpdateNotSupported = ErrorMessage{
 		Code:    errorPrefix + "13006",
 		Message: "Attribute add/update not supported.",
+	}
+
+	AttributeValuesBeingRemoved = ErrorMessage{
+		Code:    errorPrefix + "13007",
+		Message: "The values of a deleted attribute of this name are still being removed.",
 	}
 
 	ConsentCatValidation = ErrorMessage{

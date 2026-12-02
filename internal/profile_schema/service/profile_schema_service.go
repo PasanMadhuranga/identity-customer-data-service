@@ -25,13 +25,16 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	appProvider "github.com/wso2/identity-customer-data-service/internal/application/provider"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
+	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/identitysource"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	"github.com/wso2/identity-customer-data-service/internal/profile_schema/purge"
 	psstr "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	sharingService "github.com/wso2/identity-customer-data-service/internal/sharing/service"
@@ -39,6 +42,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
@@ -90,7 +94,8 @@ func (s *ProfileSchemaService) AddProfileSchemaAttributesForScope(
 	schemaAttributes []model.ProfileSchemaAttribute,
 	scope string,
 	orgID string,
-) ([]model.ProfileSchemaAttribute, error) {
+) (_ []model.ProfileSchemaAttribute, err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return nil, err
 	}
@@ -111,6 +116,9 @@ func (s *ProfileSchemaService) AddProfileSchemaAttributesForScope(
 			}
 
 			if err := checkSharedNameConflict(ctx, orgID, attr.AttributeName, attr.ApplicationIdentifier); err != nil {
+				return nil, err
+			}
+			if err := checkPendingPurge(ctx, orgID, attr.AttributeName, attr.ApplicationIdentifier); err != nil {
 				return nil, err
 			}
 
@@ -499,7 +507,8 @@ func (s *ProfileSchemaService) GetProfileSchemaAttributesByScope(ctx context.Con
 // attribute must be in the scope. A field that the update does not hold keeps its stored value. Sub
 // organizations cannot update attributes.
 func (s *ProfileSchemaService) UpdateProfileSchemaAttributeByID(ctx context.Context,
-	orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) error {
+	orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -575,6 +584,9 @@ func (s *ProfileSchemaService) UpdateProfileSchemaAttributeByID(ctx context.Cont
 		if err != nil {
 			return err
 		}
+		if err := checkPendingPurge(ctx, orgID, updated.AttributeName, attribute.ApplicationIdentifier); err != nil {
+			return err
+		}
 	}
 	err, isValid := s.validateSchemaAttribute(ctx, orgID, updated)
 	if !isValid {
@@ -597,7 +609,8 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 	orgID string,
 	attributeID string,
 	scope string,
-) error {
+) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -686,7 +699,9 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		}
 	}
 
-	if err := psstr.DeleteProfileSchemaAttributeByID(ctx, orgID, attributeID); err != nil {
+	if err := deleteAndPurge(ctx, orgID, []model.ProfileSchemaAttribute{attribute}, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID)
+	}); err != nil {
 		return err
 	}
 	// Deleting the attribute deletes its sharing policies.
@@ -699,14 +714,18 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	ctx context.Context,
 	orgID string,
 	scope string,
-) error {
+) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
-	if err := psstr.DeleteProfileSchemaAttributes(ctx, orgID, scope); err != nil {
+	attrs, err := psstr.GetProfileSchemaAttributesByScope(ctx, orgID, scope)
+	if err != nil {
 		return err
 	}
-	return nil
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope)
+	})
 }
 
 // GetProfileSchema retrieves the complete profile schema for the given organization ID.
@@ -783,14 +802,92 @@ func (s *ProfileSchemaService) GetProfileSchema(ctx context.Context, orgID strin
 }
 
 // DeleteProfileSchema deletes the organization's profile schema. Sub organizations cannot delete it.
-func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID string) error {
+func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
-	if err := psstr.DeleteProfileSchema(ctx, orgID); err != nil {
+	attrs, err := psstr.GetProfileSchemaAttributesForOrg(ctx, orgID)
+	if err != nil {
 		return err
 	}
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		return psstr.DeleteProfileSchema(txCtx, orgID)
+	})
+}
+
+// deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no
+// deleted attribute leaves its values behind, then wakes the background job runner. Deleting an attribute does
+// not remove its values from the profiles; the purge job does. Without the job table, as on a database created
+// before it, the attributes are deleted as before and their values stay.
+func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
+	deleteAttrs func(ctx context.Context) error) error {
+	if !jobs.Available(ctx) {
+		return deleteAttrs(ctx)
+	}
+	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	type group struct{ scope, applicationIdentifier string }
+	groups := map[group][]string{}
+	for _, attr := range attrs {
+		scope, _, _ := strings.Cut(attr.AttributeName, ".")
+		key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
+		groups[key] = append(groups[key], attr.AttributeName)
+	}
+	err = profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+		if err := deleteAttrs(txCtx); err != nil {
+			return err
+		}
+		for key, names := range groups {
+			if _, err := purge.Record(txCtx, orgID, primaryOrgID, key.scope, key.applicationIdentifier,
+				names); err != nil {
+				return errors2.NewServerError(errors2.ErrorMessage{
+					Code:        errors2.DeleteProfileSchema.Code,
+					Message:     errors2.DeleteProfileSchema.Message,
+					Description: "Error recording the removal of the values of the deleted attributes",
+				}, err)
+			}
+		}
+		return nil
+	})
+	// The store dropped the cached schema before the transaction committed, and a read in between can have
+	// cached the attributes again.
+	psstr.InvalidateProfileSchemaCacheOf(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	if len(groups) > 0 {
+		jobs.Wake()
+	}
 	return nil
+}
+
+// checkPendingPurge refuses an attribute name whose values, from an attribute of that name deleted earlier, are
+// still being removed. The new attribute would otherwise take up the old values.
+func checkPendingPurge(ctx context.Context, orgID, attributeName, applicationIdentifier string) error {
+	if !jobs.Available(ctx) {
+		return nil
+	}
+	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	scope, _, _ := strings.Cut(attributeName, ".")
+	pending, err := purge.IsPending(ctx, primaryOrgID, scope, applicationIdentifier, attributeName)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		return nil
+	}
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:    errors2.AttributeValuesBeingRemoved.Code,
+		Message: errors2.AttributeValuesBeingRemoved.Message,
+		Description: fmt.Sprintf("The values of the deleted attribute '%s' are still being removed from the "+
+			"profiles. Try again once they are removed.", attributeName),
+	}, http.StatusConflict)
 }
 
 func keysOf(m map[string]bool) []string {
@@ -871,7 +968,8 @@ func matches(attr model.ProfileSchemaAttribute, field, op, val string) bool {
 // SyncProfileSchema fetches the organization's identity attributes from the identity server and stores them,
 // keeping the IDs of attributes already stored. It fails for an organization that inherits its identity
 // attributes.
-func (s *ProfileSchemaService) SyncProfileSchema(ctx context.Context, orgID string) error {
+func (s *ProfileSchemaService) SyncProfileSchema(ctx context.Context, orgID string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if source, inherits := identitysource.IsInherited(ctx, orgID); inherits {
 		return errors2.NewClientError(errors2.ErrorMessage{
 			Code:    errors2.InheritedAttributeReadOnly.Code,
@@ -1406,4 +1504,27 @@ func attributeKey(attr model.ProfileSchemaAttribute) string {
 		return attr.AttributeName
 	}
 	return attr.ApplicationIdentifier + "\x00" + attr.AttributeName
+}
+
+// schemaChangeFunc is called after the schema of an organization changes. It is set at startup via
+// RegisterSchemaChangeFunc to avoid import cycles.
+var schemaChangeFunc atomic.Pointer[func(orgID string)]
+
+// RegisterSchemaChangeFunc sets the callback for a change of the schema of an organization. A nil function removes it.
+func RegisterSchemaChangeFunc(fn func(orgID string)) {
+	if fn == nil {
+		schemaChangeFunc.Store(nil)
+		return
+	}
+	schemaChangeFunc.Store(&fn)
+}
+
+// changedOnSuccess reports a change of the schema of the organization when the change succeeded.
+func changedOnSuccess(orgID string, err *error) {
+	if *err != nil {
+		return
+	}
+	if fn := schemaChangeFunc.Load(); fn != nil {
+		(*fn)(orgID)
+	}
 }

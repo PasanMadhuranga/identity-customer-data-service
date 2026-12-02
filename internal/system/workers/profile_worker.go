@@ -967,6 +967,7 @@ func MergeProfiles(
 	merged.Traits = mergeNamespaceMap(existingProfile.Traits, incomingProfile.Traits, "traits", ruleMap)
 	merged.IdentityAttributes = mergeIdentityAttributes(existingProfile, incomingProfile, ruleMap)
 	merged.ApplicationData = mergeAppData(existingProfile.ApplicationData, incomingProfile.ApplicationData, appRuleMap)
+	withoutUndefinedValues(&merged, schemaRules)
 
 	if incomingProfile.UserID != "" {
 		merged.UserID = incomingProfile.UserID
@@ -980,6 +981,19 @@ func MergeProfiles(
 	merged.UpdatedAt = time.Now().UTC()
 
 	return merged
+}
+
+// withoutUndefinedValues removes from a merged profile the values of attributes that the schema no longer
+// defines. Deleting an attribute from the schema leaves its values on the profiles, and the merged profile
+// must not carry them on.
+func withoutUndefinedValues(merged *profileModel.Profile, schemaRules []schemaModel.ProfileSchemaAttribute) {
+	merged.IdentityAttributes = schemaModel.WithoutUndefinedValues(merged.IdentityAttributes,
+		constants.IdentityAttributes, schemaRules)
+	merged.Traits = schemaModel.WithoutUndefinedValues(merged.Traits, constants.Traits, schemaRules)
+	for i := range merged.ApplicationData {
+		app := &merged.ApplicationData[i]
+		app.AppSpecificData = schemaModel.WithoutUndefinedAppValues(app.AppSpecificData, app.AppID, schemaRules)
+	}
 }
 
 // mergeIdentityAttributes merges the identity attributes of two profiles. The identity provider is the source of

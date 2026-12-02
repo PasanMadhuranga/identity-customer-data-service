@@ -65,6 +65,9 @@ const JobType = "blocking_index_reconcile"
 
 const requestJobName = "sub organization index reconcile request"
 
+// requestTimeout bounds the record of the job in the request of a change.
+const requestTimeout = 10 * time.Second
+
 // A request that cannot record its job is tried again after retryDelay, then after twice that, up
 // to maxRetries times. A later change records the job in any case.
 var (
@@ -100,30 +103,35 @@ func Start() {
 	treechange.SetListener(Request)
 }
 
-// Request records the reconcile of the tree of the changed organization. It returns at once: the
-// organization is read, and the job recorded, in the background, outside the transaction of the
-// change.
+// Request records the reconcile of the tree of the changed organization. The service calls it after
+// its write is stored, and it returns after the job is recorded, so a server that stops after the
+// request lost no change. It runs outside the transaction of the change. When the job cannot be
+// recorded, it is tried again in the background.
 func Request(change treechange.Change) {
-	runJob(requestJobName, func(ctx context.Context) { request(ctx, change, 0) })
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	if err := record(ctx, change); err != nil {
+		retryLater(change, 0, err)
+	}
 }
 
-// request records the job. When that fails, it tries again after a delay, a limited number of
-// times.
-func request(ctx context.Context, change treechange.Change, attempt int) {
-	err := record(ctx, change)
-	if err == nil || ctx.Err() != nil {
+// retryLater tries again to record the job after a delay that doubles with each attempt, a limited
+// number of times.
+func retryLater(change treechange.Change, attempt int, err error) {
+	if attempt >= maxRetries {
+		log.GetLogger().Error(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
+			"'%s'. The tree is not reconciled until its next change.", change.OrgID), log.Error(err))
 		return
 	}
-	if attempt < maxRetries {
-		log.GetLogger().Warn(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
-			"'%s'. Trying again later.", change.OrgID), log.Error(err))
-		afterDelay(retryDelay*time.Duration(1<<attempt), func() {
-			runJob(requestJobName, func(ctx context.Context) { request(ctx, change, attempt+1) })
+	log.GetLogger().Warn(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
+		"'%s'. Trying again later.", change.OrgID), log.Error(err))
+	afterDelay(retryDelay*time.Duration(1<<attempt), func() {
+		runJob(requestJobName, func(ctx context.Context) {
+			if err := record(ctx, change); err != nil && ctx.Err() == nil {
+				retryLater(change, attempt+1, err)
+			}
 		})
-		return
-	}
-	log.GetLogger().Error(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
-		"'%s'. The tree is not reconciled until its next change.", change.OrgID), log.Error(err))
+	})
 }
 
 func record(ctx context.Context, change treechange.Change) error {
@@ -156,9 +164,13 @@ type Payload struct {
 	Rebuild map[string]int `json:"rebuild,omitempty"`
 }
 
-// Progress is how far a run of a reconcile job got: the sub organization it does next.
+// Progress is how far a run of a reconcile job got: the sub organization it does next, and the
+// attributes that it started to index there. A backfill that stops leaves some keys of its
+// attribute, which look like a complete index, so a run that resumes at the sub organization
+// indexes these attributes again.
 type Progress struct {
-	OrgID string `json:"org_id"`
+	OrgID string   `json:"org_id"`
+	Redo  []string `json:"redo,omitempty"`
 }
 
 func payloadOf(job jobs.Job) Payload {
@@ -231,19 +243,60 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := reconcileOrg(ctx, org, payload.Rebuild); err != nil {
+		var redo []string
+		if org.OrgID == progress.OrgID {
+			redo = progress.Redo
+		}
+		plan, err := planOrg(ctx, org, withRedo(payload.Rebuild, redo))
+		if err != nil {
+			return fmt.Errorf("plan the blocking index of sub organization %s: %w", org.OrgID, err)
+		}
+		if indexing := plan.indexed(); len(indexing) > 0 {
+			if payload, err = saveProgress(save, Progress{OrgID: org.OrgID, Redo: indexing}); err != nil {
+				return err
+			}
+		}
+		if !plan.IsEmpty() {
+			log.GetLogger().Info(fmt.Sprintf("Reindexer: sub organization '%s' — %d attributes to remove, %d to "+
+				"rebuild, %d to add", org.OrgID, len(plan.Remove), len(plan.Rebuild), len(plan.Add)))
+		}
+		if err := apply(ctx, org.OrgID, plan); err != nil {
 			return fmt.Errorf("reconcile the blocking index of sub organization %s: %w", org.OrgID, err)
 		}
 		if i+1 < len(subOrgs) {
 			// A request that merged during the run can have added an attribute to rebuild.
-			stored, err := save(encode(Progress{OrgID: subOrgs[i+1].OrgID}))
-			if err != nil {
+			if payload, err = saveProgress(save, Progress{OrgID: subOrgs[i+1].OrgID}); err != nil {
 				return err
 			}
-			payload = payloadOf(*stored)
 		}
 	}
 	return updatePayload(ctx, *job, func(stored jobs.Job) string { return dropDone(stored, job.RunGeneration) })
+}
+
+// saveProgress stores the progress and returns the payload as stored.
+func saveProgress(save jobs.SaveFunc, progress Progress) (Payload, error) {
+	stored, err := save(encode(progress))
+	if err != nil {
+		return Payload{}, err
+	}
+	return payloadOf(*stored), nil
+}
+
+// withRedo adds the attributes to index again to those of the payload.
+func withRedo(rebuild map[string]int, redo []string) map[string]int {
+	if len(redo) == 0 {
+		return rebuild
+	}
+	merged := make(map[string]int, len(rebuild)+len(redo))
+	for property, generation := range rebuild {
+		merged[property] = generation
+	}
+	for _, property := range redo {
+		if _, ok := merged[property]; !ok {
+			merged[property] = 0
+		}
+	}
+	return merged
 }
 
 // subOrgsOf returns the sub organizations of the tree, sorted by ID.
@@ -262,25 +315,20 @@ func subOrgsOf(ctx context.Context, primaryID string) ([]orgModel.Organization, 
 	return subOrgs, nil
 }
 
-// reconcileOrg changes the blocking index of the organization to match the rules that run in it.
-func reconcileOrg(ctx context.Context, org orgModel.Organization, rebuild map[string]int) error {
+// planOrg returns the index work that matches the blocking index of the organization to the rules
+// that run in it.
+func planOrg(ctx context.Context, org orgModel.Organization, rebuild map[string]int) (Plan, error) {
 	indexed, err := keyAttributes(ctx, org.OrgID)
 	if err != nil {
-		return err
+		return Plan{}, err
 	}
 	desired := map[string]model.UnificationRule{}
 	if org.IsActive() {
 		if desired, err = activeRules(ctx, org.OrgID); err != nil {
-			return err
+			return Plan{}, err
 		}
 	}
-	plan := Diff(indexed, desired, rebuild)
-	if plan.IsEmpty() {
-		return nil
-	}
-	log.GetLogger().Info(fmt.Sprintf("Reindexer: sub organization '%s' — %d attributes to remove, %d to rebuild, "+
-		"%d to add", org.OrgID, len(plan.Remove), len(plan.Rebuild), len(plan.Add)))
-	return apply(ctx, org.OrgID, plan)
+	return Diff(indexed, desired, rebuild), nil
 }
 
 // Plan is the index work for one organization.
@@ -291,6 +339,19 @@ type Plan struct {
 	Rebuild []model.UnificationRule
 	// Add holds the rules that have no keys.
 	Add []model.UnificationRule
+}
+
+// indexed returns the attributes that the plan indexes.
+func (p Plan) indexed() []string {
+	return append(propertyNames(p.Rebuild), propertyNames(p.Add)...)
+}
+
+func propertyNames(rules []model.UnificationRule) []string {
+	names := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		names = append(names, rule.PropertyName)
+	}
+	return names
 }
 
 // IsEmpty reports whether the plan has no work.

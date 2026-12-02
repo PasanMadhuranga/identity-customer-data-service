@@ -233,13 +233,14 @@ func newFakeTree(t *testing.T) *fakeTree {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls = append(f.calls, "index "+orgID+" "+r.PropertyName+" "+r.UnificationMethod)
-		if f.failFill[orgID+"|"+r.PropertyName] {
-			return errors.New("backfill failed")
-		}
+		// A backfill that fails has written the keys of its first batches.
 		if f.keys[orgID] == nil {
 			f.keys[orgID] = map[string]bool{}
 		}
 		f.keys[orgID][r.PropertyName] = true
+		if f.failFill[orgID+"|"+r.PropertyName] {
+			return errors.New("backfill failed")
+		}
 		return nil
 	}
 	removeIndex = func(_ context.Context, orgID, attribute string) error {
@@ -420,7 +421,7 @@ func TestAFailedRunResumesAtTheOrganizationThatFailed(t *testing.T) {
 	}
 	assertCalls(t, f, "remove sub-a traits.email", "index sub-a traits.email deterministic",
 		"remove sub-b traits.email", "index sub-b traits.email deterministic")
-	if f.job == nil || f.job.Progress != `{"org_id":"sub-b"}` {
+	if f.job == nil || f.job.Progress != `{"org_id":"sub-b","redo":["traits.email"]}` {
 		t.Fatalf("the job after the failure: %+v", f.job)
 	}
 
@@ -429,8 +430,41 @@ func TestAFailedRunResumesAtTheOrganizationThatFailed(t *testing.T) {
 	if err := f.runJob(t); err != nil {
 		t.Fatalf("the retry failed: %v", err)
 	}
-	assertCalls(t, f, "index sub-b traits.email deterministic", "remove sub-c traits.email",
-		"index sub-c traits.email deterministic")
+	assertCalls(t, f, "remove sub-b traits.email", "index sub-b traits.email deterministic",
+		"remove sub-c traits.email", "index sub-c traits.email deterministic")
+}
+
+func TestABackfillThatStopsIsDoneAgain(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.addSubOrg("sub-b")
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.rules["sub-b"] = []model.UnificationRule{exactEmail()}
+	f.failFill["sub-b|"+email] = true
+
+	// The rule starts to run. The backfill of sub-b fails after it wrote some keys.
+	Request(treechange.Change{OrgID: "primary"})
+	if err := f.runJob(t); err == nil {
+		t.Fatal("the run did not fail")
+	}
+	assertCalls(t, f, "index sub-a traits.email deterministic", "index sub-b traits.email deterministic")
+
+	// The keys of sub-b look like a complete index, but the retry indexes sub-b again.
+	delete(f.failFill, "sub-b|"+email)
+	if err := f.runJob(t); err != nil {
+		t.Fatalf("the retry failed: %v", err)
+	}
+	assertCalls(t, f, "remove sub-b traits.email", "index sub-b traits.email deterministic")
+}
+
+func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	runJob = func(string, func(context.Context)) bool { return false }
+	Request(treechange.Change{OrgID: "sub-a"})
+	if f.job == nil || f.job.JobKey != "primary" {
+		t.Fatalf("the job after the request: %+v", f.job)
+	}
 }
 
 func TestARuleChangeDuringARunRebuildsInEveryOrganization(t *testing.T) {

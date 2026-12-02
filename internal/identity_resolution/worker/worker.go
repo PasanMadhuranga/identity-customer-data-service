@@ -266,25 +266,7 @@ func ResolveProfileAsync(ctx context.Context, orgID string, profile profileModel
 	}
 	reconsidered := map[string]bool{}
 	if len(rejections) > 0 {
-		var filtered []scoredCandidate
-		for _, sc := range scored {
-			rejection, wasRejected := rejections[sc.id]
-			if wasRejected {
-				if !rejection.ShouldReconsider(sc.similarity, sc.breakdown, thresholds.ManualReview) {
-					continue
-				}
-				reconsidered[sc.id] = true
-				previous := rejection.MatchScore
-				sc.explanation = sc.explanation.WithReason(model.ReviewReason{
-					Code: model.ReasonRejectionReconsidered,
-					RuleIDs: sc.explanation.RuleIDsFor(
-						rejection.NewlyAgreeing(sc.breakdown, thresholds.ManualReview)),
-					PreviousSimilarity: &previous,
-				})
-			}
-			filtered = append(filtered, sc)
-		}
-		scored = filtered
+		scored = applyRejections(scored, rejections, thresholds.ManualReview, reconsidered)
 		if len(scored) == 0 {
 			return nil
 		}
@@ -415,6 +397,19 @@ func ResolveProfileAsync(ctx context.Context, orgID string, profile profileModel
 		// The merge cancelled the pending review tasks of both profiles and queued their profiles
 		// to be evaluated again.
 
+		// The master now answers for both profiles of the merge, so the pairs its other profile
+		// rejected hold for the remaining candidates too.
+		masterRejections, err := irStore.GetRejectionsForProfile(ctx, orgID, mergedMaster.ProfileID)
+		if err != nil {
+			// The merge is done. Its master is evaluated again, which raises what is left.
+			logger.Warn(fmt.Sprintf("AsyncWorker: could not load the rejections of master '%s', so its "+
+				"remaining candidates are left to its next evaluation", mergedMaster.ProfileID), log.Error(err))
+			workers.EnqueueProfileForProcessing(profileModel.Profile{ProfileID: mergedMaster.ProfileID, OrgID: orgID})
+			return nil
+		}
+		rejections = masterRejections
+		remaining = applyRejections(remaining, rejections, thresholds.ManualReview, reconsidered)
+
 		// Surface remaining qualified candidates as review tasks against the new master.
 		// Incoming = mergedMaster.ProfileID, the new master is the live entity that holds the matched attributes.
 		//
@@ -442,6 +437,32 @@ func ResolveProfileAsync(ctx context.Context, orgID string, profile profileModel
 		}
 	}
 	return nil
+}
+
+// applyRejections drops the candidates an administrator rejected, unless the evaluation is materially
+// stronger than the one they rejected. A candidate that comes back is marked in reconsidered and its
+// explanation says why. One already marked is kept as it is.
+func applyRejections(scored []scoredCandidate, rejections map[string]model.Rejection, agreementThreshold float64,
+	reconsidered map[string]bool) []scoredCandidate {
+	var kept []scoredCandidate
+	for _, sc := range scored {
+		rejection, wasRejected := rejections[sc.id]
+		if wasRejected && !reconsidered[sc.id] {
+			if !rejection.ShouldReconsider(sc.similarity, sc.breakdown, agreementThreshold) {
+				continue
+			}
+			reconsidered[sc.id] = true
+			previous := rejection.MatchScore
+			sc.explanation = sc.explanation.WithReason(model.ReviewReason{
+				Code: model.ReasonRejectionReconsidered,
+				RuleIDs: sc.explanation.RuleIDsFor(
+					rejection.NewlyAgreeing(sc.breakdown, agreementThreshold)),
+				PreviousSimilarity: &previous,
+			})
+		}
+		kept = append(kept, sc)
+	}
+	return kept
 }
 
 // insertReviewTask records a pair for an administrator to decide on.
@@ -524,8 +545,8 @@ func (sc scoredCandidate) withReason(code string) scoredCandidate {
 }
 
 // ReindexAfterMerge moves the index from a merged-away profile to the master: it deletes the merged-away
-// profile's blocking keys, repoints its rejections to the master, and re-indexes the master from the merged
-// profile. Failures are logged, not returned.
+// profile's blocking keys and re-indexes the master from the merged profile. Failures are logged, not
+// returned. Rejections stay where they are: they are read through the master each side belongs to.
 func ReindexAfterMerge(ctx context.Context, masterProfileID string, triggerProfileID string, orgID string,
 	mergedProfile profileModel.Profile) {
 	logger := log.GetLogger()
@@ -533,13 +554,6 @@ func ReindexAfterMerge(ctx context.Context, masterProfileID string, triggerProfi
 	if err := irStore.DeleteBlockingKeys(ctx, orgID, triggerProfileID); err != nil {
 		logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to delete trigger '%s' blocking keys", triggerProfileID),
 			log.Error(err))
-	}
-
-	// The merged-away profile is no longer the addressable entity, so any rejection naming
-	// it has to follow it onto the master or the dismissed pair comes straight back.
-	if err := irStore.RepointRejectionPairs(ctx, orgID, triggerProfileID, masterProfileID); err != nil {
-		logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to repoint rejection pairs from '%s' to '%s'",
-			triggerProfileID, masterProfileID), log.Error(err))
 	}
 
 	rawRules, err := urService.GetUnificationRuleService().GetUnificationRules(ctx, orgID)

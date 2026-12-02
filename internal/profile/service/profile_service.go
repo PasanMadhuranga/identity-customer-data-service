@@ -1362,9 +1362,10 @@ func (ps *ProfilesService) DeleteProfile(ctx context.Context, profileID string, 
 		logger.Warn(fmt.Sprintf("DeleteProfile: failed to remove blocking keys for '%s'", profileID),
 			log.Error(err))
 	}
-	if err := irStore.DeleteRejectionPairsForProfile(ctx, orgID, profileID); err != nil {
-		logger.Warn(fmt.Sprintf("DeleteProfile: failed to remove rejection pairs for '%s'", profileID),
-			log.Error(err))
+	// A child keeps its rejections until it is known whether its master stays, which takes them over.
+	isChild := err == nil && !profile.ProfileStatus.IsReferenceProfile && profile.ProfileStatus.ReferenceProfileID != ""
+	if !isChild {
+		deleteRejections(ctx, orgID, profileID)
 	}
 	if err != nil {
 		errorMsg := fmt.Sprintf("Error deleting profile with profile_id: %s", profileID)
@@ -1405,6 +1406,7 @@ func (ps *ProfilesService) DeleteProfile(ctx context.Context, profileID string, 
 	if profile.ProfileStatus.IsReferenceProfile && len(profile.ProfileStatus.References) > 0 {
 		// get all child profiles and delete
 		for _, childProfile := range profile.ProfileStatus.References {
+			deleteRejections(ctx, orgID, childProfile.ProfileID)
 			err = profileStore.DeleteProfile(ctx, childProfile.ProfileID)
 			logger.Info(fmt.Sprintf("Deleting child  profile: %s with of parent: %s",
 				childProfile.ProfileID, profileID))
@@ -1459,6 +1461,7 @@ func (ps *ProfilesService) DeleteProfile(ctx context.Context, profileID string, 
 		parentProfile.ProfileStatus.References, _ = profileStore.FetchReferencedProfiles(ctx, parentProfile.ProfileID)
 
 		if len(parentProfile.ProfileStatus.References) == 1 {
+			deleteRejections(ctx, orgID, profileID, profile.ProfileStatus.ReferenceProfileID)
 			// delete the parent as this is the only child
 			logger.Info(fmt.Sprintf("Deleting parent profile: %s with of current : %s",
 				profile.ProfileStatus.ReferenceProfileID, profileID))
@@ -1491,6 +1494,13 @@ func (ps *ProfilesService) DeleteProfile(ctx context.Context, profileID string, 
 			logger.Info(fmt.Sprintf("Deleted current profile: %s with parent: %s", profileID,
 				profile.ProfileStatus.ReferenceProfileID))
 		} else {
+			// The master stays with the data of this profile, and with what an administrator decided about it.
+			if err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+				return irStore.MoveRejectionsToMaster(txCtx, orgID, profileID, profile.ProfileStatus.ReferenceProfileID)
+			}); err != nil {
+				logger.Warn(fmt.Sprintf("DeleteProfile: failed to move the rejections of '%s' to its master '%s'",
+					profileID, profile.ProfileStatus.ReferenceProfileID), log.Error(err))
+			}
 			err = profileStore.DetachRefererProfileFromReference(ctx, profile.ProfileStatus.ReferenceProfileID,
 				profileID)
 			if err != nil {
@@ -2544,4 +2554,15 @@ func anyRuleNewerThan(profileUpdatedAt time.Time, activeRules []UnificationModel
 		}
 	}
 	return false
+}
+
+// deleteRejections removes the rejections that name the profiles, for profiles that are deleted with
+// their master. A failure is logged: a rejection of a deleted profile is never read again.
+func deleteRejections(ctx context.Context, orgID string, profileIDs ...string) {
+	for _, profileID := range profileIDs {
+		if err := irStore.DeleteRejectionPairsForProfile(ctx, orgID, profileID); err != nil {
+			log.GetLogger().Warn(fmt.Sprintf("DeleteProfile: failed to remove rejection pairs for '%s'", profileID),
+				log.Error(err))
+		}
+	}
 }

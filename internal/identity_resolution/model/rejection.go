@@ -67,6 +67,24 @@ func (r Rejection) ShouldReconsider(newScore float64, newBreakdown map[string]fl
 	return len(r.NewlyAgreeing(newBreakdown, agreementThreshold)) > 0
 }
 
+// Combine returns the evidence of two rejections of the same pair of masters as one: the stronger
+// match, and each rule at its strongest. An administrator turned the pair down on both, so only
+// evidence stronger than either of them, or a rule that agreed in neither, reopens it.
+func (r Rejection) Combine(other Rejection) Rejection {
+	combined := Rejection{OtherProfileID: r.OtherProfileID, MatchScore: max(r.MatchScore, other.MatchScore)}
+	if len(r.ScoreBreakdown)+len(other.ScoreBreakdown) > 0 {
+		combined.ScoreBreakdown = make(map[string]float64, len(r.ScoreBreakdown)+len(other.ScoreBreakdown))
+	}
+	for _, breakdown := range []map[string]float64{r.ScoreBreakdown, other.ScoreBreakdown} {
+		for property, score := range breakdown {
+			if previous, seen := combined.ScoreBreakdown[property]; !seen || score > previous {
+				combined.ScoreBreakdown[property] = score
+			}
+		}
+	}
+	return combined
+}
+
 // NewlyAgreeing lists the properties whose rules agree now but did not when the pair was
 // rejected, in sorted order.
 func (r Rejection) NewlyAgreeing(newBreakdown map[string]float64, agreementThreshold float64) []string {

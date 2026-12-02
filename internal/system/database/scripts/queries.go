@@ -879,11 +879,36 @@ var IRInsertRejectionPair = newQuery("CDS-IDR-19",
 				 ON CONFLICT (profile_id_1, profile_id_2) DO UPDATE
 				 SET match_score = $5, score_breakdown = $6, rejected_by = $7`)
 
-// IRGetRejectionsForProfile returns every rejection involving a profile, with the evidence
-// the decision was made against so a later, stronger match can be reconsidered.
+// IRGetRejectionsForProfile returns every rejection involving a profile or one of its children, with
+// the evidence the decision was made against, and the reference row of each side so the caller can
+// read each side as the master it belongs to now. Each branch looks rows up through one index. A row
+// whose two sides both belong to the profile comes back from more than one branch.
 var IRGetRejectionsForProfile = newQuery("CDS-IDR-20",
-	`SELECT profile_id_1, profile_id_2, match_score, score_breakdown FROM rejection_pairs
-				 WHERE org_id = $1 AND (profile_id_1 = $2 OR profile_id_2 = $2)`)
+	`SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				 FROM rejection_pairs r
+				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
+				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
+				 WHERE r.org_id = $1 AND (r.profile_id_1 = $2 OR r.profile_id_2 = $2)
+				 UNION ALL
+				 SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				 FROM profile_reference m
+				 JOIN rejection_pairs r ON r.org_id = $1 AND r.profile_id_1 = m.profile_id
+				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
+				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
+				 WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO'
+				 UNION ALL
+				 SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				 FROM profile_reference m
+				 JOIN rejection_pairs r ON r.org_id = $1 AND r.profile_id_2 = m.profile_id
+				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
+				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
+				 WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO'`)
 
 // IRDeleteRejectionPairsForProfile removes every rejection that involves a profile.
 var IRDeleteRejectionPairsForProfile = newQuery("CDS-IDR-21",
@@ -892,15 +917,6 @@ var IRDeleteRejectionPairsForProfile = newQuery("CDS-IDR-21",
 // IRDeleteRejectionPairsForProfiles removes the rejections that involve a profile in the IN list %s.
 var IRDeleteRejectionPairsForProfiles = newQuery("CDS-IDR-23",
 	`DELETE FROM rejection_pairs WHERE org_id = $1 AND (profile_id_1 IN (%s) OR profile_id_2 IN (%s))`)
-
-// IRRepointRejectionPairs moves a rejection from a profile that has become a child onto
-// the master that now represents it, so the decision survives the merge.
-var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
-	`UPDATE rejection_pairs
-				 SET profile_id_1 = CASE WHEN profile_id_1 = $2 THEN $3 ELSE profile_id_1 END,
-				     profile_id_2 = CASE WHEN profile_id_2 = $2 THEN $3 ELSE profile_id_2 END
-				 WHERE org_id = $1 AND ($2 IN (profile_id_1, profile_id_2))
-				   AND profile_id_1 != $3 AND profile_id_2 != $3`)
 
 // The statements of the background jobs: durable work, such as the purge of the values of deleted schema
 // attributes, that one node at a time runs under a lease, with its progress stored. Each request is one row, in

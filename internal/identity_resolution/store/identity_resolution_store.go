@@ -725,6 +725,7 @@ func GetRejectionsForProfile(ctx context.Context, orgID, profileID string) (map[
 		}
 		evidence := row.evidence
 		evidence.OtherProfileID = other
+		// A row read twice combines with itself unchanged.
 		if existing, ok := rejections[other]; ok {
 			evidence = existing.Combine(evidence)
 		}

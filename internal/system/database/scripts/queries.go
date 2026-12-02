@@ -881,19 +881,34 @@ var IRInsertRejectionPair = newQuery("CDS-IDR-19",
 
 // IRGetRejectionsForProfile returns every rejection involving a profile or one of its children, with
 // the evidence the decision was made against, and the reference row of each side so the caller can
-// read each side as the master it belongs to now.
+// read each side as the master it belongs to now. Each branch looks rows up through one index. A row
+// whose two sides both belong to the profile comes back from more than one branch.
 var IRGetRejectionsForProfile = newQuery("CDS-IDR-20",
 	`SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
-				 c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
-				 c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
 				 FROM rejection_pairs r
 				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
 				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
-				 WHERE r.org_id = $1 AND (r.profile_id_1 = $2 OR r.profile_id_2 = $2
-				   OR r.profile_id_1 IN (SELECT m.profile_id FROM profile_reference m
-				                         WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO')
-				   OR r.profile_id_2 IN (SELECT m.profile_id FROM profile_reference m
-				                         WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO'))`)
+				 WHERE r.org_id = $1 AND (r.profile_id_1 = $2 OR r.profile_id_2 = $2)
+				 UNION ALL
+				 SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				 FROM profile_reference m
+				 JOIN rejection_pairs r ON r.org_id = $1 AND r.profile_id_1 = m.profile_id
+				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
+				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
+				 WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO'
+				 UNION ALL
+				 SELECT r.profile_id_1, r.profile_id_2, r.match_score, r.score_breakdown, r.rejected_by,
+				   c1.profile_status AS status_1, c1.reference_profile_id AS reference_1,
+				   c2.profile_status AS status_2, c2.reference_profile_id AS reference_2
+				 FROM profile_reference m
+				 JOIN rejection_pairs r ON r.org_id = $1 AND r.profile_id_2 = m.profile_id
+				 LEFT JOIN profile_reference c1 ON c1.profile_id = r.profile_id_1
+				 LEFT JOIN profile_reference c2 ON c2.profile_id = r.profile_id_2
+				 WHERE m.reference_profile_id = $2 AND m.profile_status = 'MERGED_TO'`)
 
 // IRDeleteRejectionPairsForProfile removes every rejection that involves a profile.
 var IRDeleteRejectionPairsForProfile = newQuery("CDS-IDR-21",

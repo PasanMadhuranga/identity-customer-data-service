@@ -46,9 +46,9 @@ func TestScopeFiltersToCaller(t *testing.T) {
 // A profile is selected only by values the caller could read on it.
 func TestFiltersVisible(t *testing.T) {
 	allowed := map[string]bool{
-		"identity_attributes::email":   true,
-		"traits::interests":            true,
-		"application_data::events::id": true,
+		"identity_attributes::email":    true,
+		"traits::interests":             true,
+		"application_data::crm::events": true,
 	}
 
 	tests := []struct {

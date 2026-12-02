@@ -61,20 +61,33 @@ func TestAttributeKey(t *testing.T) {
 			"traits::interests"},
 		{"identity attribute", consentModel.ConsentAttribute{AttributeName: "identity_attributes.email"},
 			"identity_attributes::email"},
-		{"application attribute", consentModel.ConsentAttribute{
-			AttributeName: "application_data.app-1.theme", ApplicationIdentifier: "app-1"},
-			"application_data::app-1::theme"},
-		{"nested application attribute uses the first segment", consentModel.ConsentAttribute{
-			AttributeName: "application_data.app-1.prefs.color", ApplicationIdentifier: "app-1"},
-			"application_data::app-1::prefs"},
-		{"whole application bucket", consentModel.ConsentAttribute{
-			AttributeName: "application_data.other", ApplicationIdentifier: "app-1"}, "application_data::app-1"},
+		{"application attribute is keyed by its application and data group", consentModel.ConsentAttribute{
+			AttributeName: "application_data.website_downloads", ApplicationIdentifier: "app-1"},
+			"application_data::app-1::website_downloads"},
+		{"nested application attribute uses the data group", consentModel.ConsentAttribute{
+			AttributeName: "application_data.events.event_name", ApplicationIdentifier: "app-1"},
+			"application_data::app-1::events"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, attributeKey(tc.attr))
 		})
 	}
+}
+
+func TestAllowedApplicationDataGroups(t *testing.T) {
+	got := allowedApplicationDataGroups(map[string]bool{
+		"application_data::app-1::events": true,
+		"application_data::app-1::scores": true,
+		"application_data::app-2::events": true,
+		"traits::events":                  true,
+		"application_data::no-data-group": true,
+	})
+
+	assert.Equal(t, map[string]map[string]bool{
+		"app-1": {"events": true, "scores": true},
+		"app-2": {"events": true},
+	}, got)
 }
 
 func TestUnionSets(t *testing.T) {

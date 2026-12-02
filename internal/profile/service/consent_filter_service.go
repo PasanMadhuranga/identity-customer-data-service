@@ -184,8 +184,7 @@ func newConsentFilter(ctx context.Context, orgID string, consentIDs []string, pr
 	}
 
 	// Trait / identity-attribute keys:  "<scope>::<topLevelAttr>"
-	// App-data keys (specific attr):    "<scope>::<appId>::<attrKey>"
-	// App-data keys (whole bucket):     "<scope>::<appId>"
+	// App-data keys:                    "<scope>::<appId>::<dataGroup>"
 	attributeKeys := make(map[string]map[string]bool, len(attrsByCategory))
 	for id, attrs := range attrsByCategory {
 		keys := make(map[string]bool, len(attrs))
@@ -266,24 +265,21 @@ func applyConsent(response model.ProfileResponse, allowed map[string]bool) model
 		}
 	}
 
-	// Filter applicationData.
-	//
-	// The profile stores app data keyed by the real app client ID (outer key).
-	// Consent attributes use the logical data-group name as app_id — which corresponds
-	// to the INNER key of the app's data map, not the outer client ID.
+	// Filter applicationData. The profile keys it by application (outer key) and then by data
+	// group (inner key); a consented attribute releases one data group of one application.
 	if len(response.ApplicationData) > 0 {
-		allowedInnerKeys := allowedApplicationDataKeys(allowed)
+		allowedGroups := allowedApplicationDataGroups(allowed)
 
 		appData := make(map[string]map[string]interface{})
-		for clientID, attrs := range response.ApplicationData {
+		for appID, attrs := range response.ApplicationData {
 			filteredAttrs := make(map[string]interface{})
 			for innerKey, v := range attrs {
-				if allowedInnerKeys[innerKey] {
+				if allowedGroups[appID][innerKey] {
 					filteredAttrs[innerKey] = v
 				}
 			}
 			if len(filteredAttrs) > 0 {
-				appData[clientID] = filteredAttrs
+				appData[appID] = filteredAttrs
 			}
 		}
 		if len(appData) > 0 {
@@ -294,26 +290,27 @@ func applyConsent(response model.ProfileResponse, allowed map[string]bool) model
 	return filtered
 }
 
-// allowedApplicationDataKeys returns the inner application data keys in allowed, so each
-// can be checked in O(1):
+// allowedApplicationDataGroups returns the application data groups in allowed, per application:
 //
-//	"application_data::events::event_name" → "events"
-//	"application_data::engagement_scores"  → "engagement_scores"
-func allowedApplicationDataKeys(allowed map[string]bool) map[string]bool {
+//	"application_data::app-1::events" → {"app-1": {"events"}}
+func allowedApplicationDataGroups(allowed map[string]bool) map[string]map[string]bool {
 	prefix := constants.ApplicationData + "::"
-	keys := make(map[string]bool)
+	groups := make(map[string]map[string]bool)
 	for key := range allowed {
 		rest, ok := strings.CutPrefix(key, prefix)
 		if !ok {
 			continue
 		}
-		if idx := strings.Index(rest, "::"); idx >= 0 {
-			keys[rest[:idx]] = true
-		} else {
-			keys[rest] = true
+		appID, group, ok := strings.Cut(rest, "::")
+		if !ok {
+			continue
 		}
+		if groups[appID] == nil {
+			groups[appID] = make(map[string]bool)
+		}
+		groups[appID][group] = true
 	}
-	return keys
+	return groups
 }
 
 // filtersVisible reports whether every term in filters tests an attribute the caller can read
@@ -349,7 +346,7 @@ func filterFieldVisible(field string, allowed map[string]bool, callerAppID strin
 			return false
 		}
 		innerKey, _, _ := strings.Cut(appKey, ".")
-		return allowedApplicationDataKeys(allowed)[innerKey]
+		return allowedApplicationDataGroups(allowed)[appID][innerKey]
 	default:
 		return false
 	}
@@ -377,26 +374,17 @@ func consentCategoryIDSet(ctx context.Context, orgID string) (map[string]bool, e
 //	traits / identity_attributes:  "<scope>::<topLevelAttr>"
 //	    e.g. "traits.product_interests.api-platform.score" → "traits::product_interests"
 //
-//	application_data (specific attr): "<scope>::<innerKey>::<attr>"
-//	    e.g. "application_data.events.event_name" (appId="events") → "application_data::events::event_name"
-//	    (appId == the inner data-group key in the profile's app_specific_data)
+//	application_data:              "<scope>::<appId>::<dataGroup>"
+//	    e.g. "application_data.events.event_name" (application_identifier "app-1") →
+//	    "application_data::app-1::events"
 //
-//	application_data (whole group):   "<scope>::<innerKey>"
-//	    e.g. "application_data.engagement_scores" (appId="engagement_scores") → "application_data::engagement_scores"
+// An application data attribute is named as in the schema, without the application, which the
+// separate application_identifier names. Its first segment is the data group, the inner key of
+// that application's data in the profile.
 func attributeKey(attr consentModel.ConsentAttribute) string {
 	scope := scopeFromName(attr.AttributeName)
 	if scope == constants.ApplicationData {
-		// Strip "application_data.<appId>." to get the attribute key within the bucket.
-		prefix := constants.ApplicationData + "." + attr.ApplicationIdentifier + "."
-		if strings.HasPrefix(attr.AttributeName, prefix) {
-			rest := attr.AttributeName[len(prefix):]
-			if idx := strings.Index(rest, "."); idx >= 0 {
-				rest = rest[:idx]
-			}
-			return fmt.Sprintf("%s::%s::%s", scope, attr.ApplicationIdentifier, rest)
-		}
-		// No sub-attribute: consent covers the entire app bucket.
-		return fmt.Sprintf("%s::%s", scope, attr.ApplicationIdentifier)
+		return fmt.Sprintf("%s::%s::%s", scope, attr.ApplicationIdentifier, topLevelKey(attr.AttributeName))
 	}
 	return fmt.Sprintf("%s::%s", scope, topLevelKey(attr.AttributeName))
 }
@@ -419,7 +407,7 @@ func scopeFromName(attributeName string) string {
 }
 
 // topLevelKey extracts the first path segment after the scope prefix.
-// Used for traits and identity_attributes only (application_data has its own logic).
+// For application_data it is the data group.
 // "traits.product_interests.api-platform.score" → "product_interests"
 // "identity_attributes.emails.work"             → "emails"
 // "traits.engagement_score"                     → "engagement_score"

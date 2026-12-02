@@ -80,7 +80,7 @@ application_data
 
 When declaring consent attributes for application data, `application_identifier` is the **outer app ID**. The attribute name encodes the inner data-group key: `application_data.<data_group>.<field>`.
 
-At filter time, consent is enforced by matching the **inner data-group key** against the consented attribute names — not the outer app ID. This means if multiple apps write data under the same data-group key (e.g. `"events"`), they are all gated by the same consent entry.
+At filter time, consent is enforced on the pair of **outer app ID** and **inner data-group key**. A consented attribute releases that data group of its own application only. If two apps write data under the same data-group key (e.g. `"events"`), each needs its own consent entry.
 
 ### Complex attributes
 

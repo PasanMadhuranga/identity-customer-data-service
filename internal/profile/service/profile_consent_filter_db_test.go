@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	consentModel "github.com/wso2/identity-customer-data-service/internal/consent/model"
+	consentService "github.com/wso2/identity-customer-data-service/internal/consent/service"
 	consentStore "github.com/wso2/identity-customer-data-service/internal/consent/store"
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -68,7 +69,7 @@ func fullProfile(profileID string) profileModel.ProfileResponse {
 		IdentityAttributes: map[string]interface{}{"email": "a@b.c"},
 		Traits:             map[string]interface{}{"city": "Colombo", "age": 30, "tier": "gold"},
 		ApplicationData: map[string]map[string]interface{}{
-			"client-x": {"app-1": map[string]interface{}{"theme": "dark"}, "other": "hidden"},
+			"app-1": {"theme": "dark", "other": "hidden"},
 		},
 	}
 }
@@ -141,25 +142,62 @@ func TestConsentFilterAlwaysKeepsTheMandatoryIdentityData(t *testing.T) {
 	assert.Nil(t, got.Traits)
 }
 
+func themeAttribute(appID string) consentModel.ConsentAttribute {
+	return consentModel.ConsentAttribute{
+		Scope:                 constants.ApplicationData,
+		AttributeName:         constants.ApplicationData + ".theme",
+		AttributeID:           "attr-" + appID + "-theme",
+		ApplicationIdentifier: appID,
+	}
+}
+
 func TestConsentFilterKeepsTheApplicationDataOfAConsentedGroup(t *testing.T) {
 	env := newProfileEnv(t)
 	env.seedSchemaForApp(t, "app-1")
 	profile := env.createWithCity(t, "Colombo")
-	category := env.addCategoryWith(t, "Apps", consentModel.ConsentAttribute{
-		Scope:                 constants.ApplicationData,
-		AttributeName:         "application_data.theme",
-		AttributeID:           "attr-app-1-theme",
-		ApplicationIdentifier: "app-1",
-	})
+	category := env.addCategoryWith(t, "Apps", themeAttribute("app-1"))
 	env.consentTo(t, profile.ProfileID, category)
 
-	got, err := FilterProfileByConsent(env.ctx, fullProfile(profile.ProfileID), profile.ProfileID, env.orgID,
-		[]string{category})
+	full := fullProfile(profile.ProfileID)
+	full.ApplicationData["app-2"] = map[string]interface{}{"theme": "light"}
+	got, err := FilterProfileByConsent(env.ctx, full, profile.ProfileID, env.orgID, []string{category})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]map[string]interface{}{
-		"client-x": {"app-1": map[string]interface{}{"theme": "dark"}},
-	}, got.ApplicationData, "only the data group that the category names is kept")
+	assert.Equal(t, map[string]map[string]interface{}{"app-1": {"theme": "dark"}}, got.ApplicationData,
+		"only the data group that the category names is kept, and only for its application")
+}
+
+// The category is made as the API makes it, over the attribute as the schema names it, and the
+// data is written and read as an application writes and reads its own.
+func TestApplicationReadsItsConsentedApplicationData(t *testing.T) {
+	env := newProfileEnv(t)
+	env.seedSchemaForApp(t, "app-1")
+	category, err := consentService.GetConsentCategoryService().AddConsentCategory(env.ctx, env.orgID,
+		consentModel.ConsentCategory{
+			CategoryName: "Personalised experience",
+			Purpose:      "personalization",
+			Attributes: []consentModel.ConsentAttribute{
+				{AttributeName: "application_data.theme", ApplicationIdentifier: "app-1"},
+				{AttributeName: "traits.city"},
+			},
+		})
+	require.NoError(t, err)
+	created := env.create(t, profileModel.ProfileRequest{
+		Traits:          map[string]interface{}{"city": "Colombo"},
+		ApplicationData: map[string]interface{}{"app-1": map[string]interface{}{"theme": "dark"}},
+	})
+	env.consentTo(t, created.ProfileID, category.CategoryIdentifier)
+
+	stored, err := env.svc.GetProfile(env.ctx, created.ProfileID, env.orgID)
+	require.NoError(t, err)
+	stored.ApplicationData = FilterApplicationData(stored.ApplicationData, "app-1", false,
+		ApplicationDataFilterParams{IncludeAppData: true})
+	got, err := FilterProfileByConsent(env.ctx, *stored, stored.ProfileID, env.orgID,
+		[]string{category.CategoryIdentifier})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"city": "Colombo"}, got.Traits)
+	assert.Equal(t, map[string]map[string]interface{}{"app-1": {"theme": "dark"}}, got.ApplicationData)
 }
 
 func TestListingFiltersEachProfileByItsOwnConsent(t *testing.T) {
@@ -207,25 +245,41 @@ func TestListingKeepsOnlyTheCallersApplicationData(t *testing.T) {
 	env := newProfileEnv(t)
 	env.seedSchemaForApp(t, "app-1")
 	profile := env.createWithCity(t, "Colombo")
-	category := env.addCategoryWith(t, "Apps", consentModel.ConsentAttribute{
-		Scope:                 constants.ApplicationData,
-		AttributeName:         "application_data.theme",
-		AttributeID:           "attr-app-1-theme",
-		ApplicationIdentifier: "app-1",
-	})
+	category := env.addCategoryWith(t, "Apps", themeAttribute("app-1"))
 	env.consentTo(t, profile.ProfileID, category)
 
 	listed := fullProfile(profile.ProfileID)
-	listed.ApplicationData["client-y"] = map[string]interface{}{"app-1": map[string]interface{}{"theme": "light"}}
+	listed.ApplicationData["app-2"] = map[string]interface{}{"theme": "light"}
 
-	got, err := FilterProfilesForCaller(env.ctx, []profileModel.ProfileResponse{listed}, env.orgID, "client-x",
+	got, err := FilterProfilesForCaller(env.ctx, []profileModel.ProfileResponse{listed}, env.orgID, "app-1",
 		[]string{category}, nil)
 
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, map[string]map[string]interface{}{
-		"client-x": {"app-1": map[string]interface{}{"theme": "dark"}},
-	}, got[0].ApplicationData, "another application's data is not listed")
+	assert.Equal(t, map[string]map[string]interface{}{"app-1": {"theme": "dark"}}, got[0].ApplicationData,
+		"another application's data is not listed")
+}
+
+func TestListingSelectsByTheCallersConsentedApplicationData(t *testing.T) {
+	env := newProfileEnv(t)
+	env.seedSchemaForApp(t, "app-1")
+	consented := env.createWithCity(t, "Colombo")
+	notConsented := env.createWithCity(t, "Colombo")
+	category := env.addCategoryWith(t, "Apps", themeAttribute("app-1"))
+	env.consentTo(t, consented.ProfileID, category)
+
+	filters := ScopeFiltersToCaller([]string{"application_data.theme eq dark"}, "app-1")
+	listed := []profileModel.ProfileResponse{fullProfile(consented.ProfileID), fullProfile(notConsented.ProfileID)}
+	got, err := FilterProfilesForCaller(env.ctx, listed, env.orgID, "app-1", []string{category}, filters)
+
+	require.NoError(t, err)
+	require.Len(t, got, 1, "only the profile that shares the data it is selected by is listed")
+	assert.Equal(t, consented.ProfileID, got[0].ProfileID)
+
+	otherApp, err := FilterProfilesForCaller(env.ctx, listed, env.orgID, "app-2", []string{category},
+		ScopeFiltersToCaller([]string{"application_data.theme eq dark"}, "app-2"))
+	require.NoError(t, err)
+	assert.Empty(t, otherApp, "consent to one application's data group does not cover another's")
 }
 
 func TestFuzzyResultsAreFilteredForTheCaller(t *testing.T) {

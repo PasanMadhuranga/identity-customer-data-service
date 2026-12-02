@@ -218,8 +218,8 @@ func Test_Organization_SchemaSharing(t *testing.T) {
 	})
 
 	t.Run("Owner_deletes_a_shared_attribute", func(t *testing.T) {
-		// A delete of a whole scope or of the whole schema is covered by the fix of its cleanup, on
-		// its own branch.
+		// The branch fix-share-policy-scope-delete removes the endpoints that delete a whole scope or
+		// the whole schema, so a single attribute delete is the only delete of an attribute.
 		f := setUpSchemaSharingFixture(t)
 		policyID := f.share(t, traitPath(f.city), `{"mode":"all"}`)
 		require.Equal(t, map[string]string{"traits.city": originShared}, origins(f.childSchema(t, f.a).Traits))
@@ -243,8 +243,6 @@ func Test_Organization_SchemaSharing(t *testing.T) {
 				codeSubOrgWriteNotAllowed},
 			{http.MethodPut, traitPath(f.city), `{"display_name":"Town"}`, codeSubOrgWriteNotAllowed},
 			{http.MethodDelete, traitPath(f.city), "", codeSubOrgWriteNotAllowed},
-			{http.MethodDelete, "/profile-schema/traits", "", codeSubOrgWriteNotAllowed},
-			{http.MethodDelete, "/profile-schema", "", codeSubOrgWriteNotAllowed},
 			{http.MethodPost, traitPath(f.city) + "/sharing-policies", `{"child_orgs":{"mode":"all"}}`,
 				codeSharedResourceReadOnly},
 		}

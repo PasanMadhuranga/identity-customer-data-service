@@ -279,7 +279,8 @@ func TestABatchStopsAtTheNextProfileOnceTheTaskIsCancelled(t *testing.T) {
 }
 
 // TestNoProfileLosesItsValueAfterTheCancelCommits runs a purge and cancels it while it runs, as the identity
-// server does when it reports an attribute again: once the cancel has returned, no more values are removed.
+// server does when it reports an attribute again: once the cancel has returned, no more values are removed. The
+// purge is held after its first batch, so the cancel always lands while batches remain.
 func TestNoProfileLosesItsValueAfterTheCancelCommits(t *testing.T) {
 	db := candidateWorkerDB(t)
 	ctx := context.Background()
@@ -288,21 +289,39 @@ func TestNoProfileLosesItsValueAfterTheCancelCommits(t *testing.T) {
 		[]string{"identity_attributes.phone"})
 	require.NoError(t, err)
 
+	held, release := make(chan struct{}), make(chan struct{})
+	var hold, releaseOnce sync.Once
+	afterAttributePurgeBatch = func() {
+		hold.Do(func() {
+			close(held)
+			<-release
+		})
+	}
+	t.Cleanup(func() { afterAttributePurgeBatch = func() {} })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		jobs.RunOnce(ctx)
 	}()
-	require.Eventually(t, func() bool {
-		return profilesHolding(t, db, "phone") < 3*attributePurgeBatchSize
-	}, 10*time.Second, time.Millisecond)
+	resume := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		resume()
+		<-done
+	})
+
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the purge did not finish its first batch")
+	}
 	require.NoError(t, purge.Cancel(ctx, tenantOrg.ID, constants.IdentityAttributes,
 		[]string{"identity_attributes.phone"}))
 	afterCancel := profilesHolding(t, db, "phone")
+	resume()
 	<-done
 
+	assert.Equal(t, 2*attributePurgeBatchSize, afterCancel, "the cancel came after the first batch only")
 	assert.Equal(t, afterCancel, profilesHolding(t, db, "phone"))
-	assert.Positive(t, afterCancel, "the cancel came before the end of the purge")
 	assert.Zero(t, pendingTasks(t, db))
 }
 

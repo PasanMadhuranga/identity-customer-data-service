@@ -715,12 +715,12 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 	if err != nil {
 		return err
 	}
-	if err := deleteAndPurge(ctx, orgID, deleted, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID)
-	}); err != nil {
-		return err
-	}
-	return shared.deletePolicies(ctx)
+	return deleteAndPurge(ctx, orgID, deleted, func(txCtx context.Context) error {
+		if err := psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
+	})
 }
 
 // DeleteProfileSchemaAttributesByScope deletes the organization's schema attributes in the scope. Sub
@@ -742,12 +742,12 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	if err != nil {
 		return err
 	}
-	if err := deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope)
-	}); err != nil {
-		return err
-	}
-	return shared.deletePolicies(ctx)
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		if err := psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
+	})
 }
 
 // GetProfileSchema retrieves the complete profile schema for the given organization ID.
@@ -844,12 +844,12 @@ func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID st
 	if err != nil {
 		return err
 	}
-	if err := deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchema(txCtx, orgID)
-	}); err != nil {
-		return err
-	}
-	return shared.deletePolicies(ctx)
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		if err := psstr.DeleteProfileSchema(txCtx, orgID); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
+	})
 }
 
 // sharedResources are the resources whose sharing policies go when schema attributes are deleted: the
@@ -885,7 +885,8 @@ func sharedResourcesOf(ctx context.Context, orgID string,
 	return resources, nil
 }
 
-// deletePolicies deletes the sharing policies of the resources.
+// deletePolicies deletes the sharing policies of the resources. Called in the transaction that deletes the
+// attributes, so that the attributes and their policies go together or stay together.
 func (r sharedResources) deletePolicies(ctx context.Context) error {
 	if err := sharingService.DeletePoliciesOfResources(ctx, model.SharingResourceType, r.attributeIDs); err != nil {
 		return err
@@ -893,27 +894,29 @@ func (r sharedResources) deletePolicies(ctx context.Context) error {
 	return sharingService.DeletePoliciesOfResources(ctx, urModel.SharingResourceType, r.ruleIDs)
 }
 
-// deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no
-// deleted attribute leaves its values behind, then wakes the background job runner. Deleting an attribute does
-// not remove its values from the profiles; the purge job does. Without the job table, as on a database created
-// before it, the attributes are deleted as before and their values stay.
+// deleteAndPurge deletes schema attributes in one transaction, with the work deleteAttrs adds to it, and records
+// the purge of their values in that transaction, so that no deleted attribute leaves its values behind. It then
+// wakes the background job runner. Deleting an attribute does not remove its values from the profiles; the purge
+// job does. Without the job table, as on a database created before it, no purge is recorded and the values stay.
 func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
 	deleteAttrs func(ctx context.Context) error) error {
-	if !jobs.Available(ctx) {
-		return deleteAttrs(ctx)
-	}
-	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
-	if err != nil {
-		return err
-	}
+	// The check runs before the transaction, since a failed statement aborts a PostgreSQL transaction.
+	recordPurge := jobs.Available(ctx)
 	type group struct{ scope, applicationIdentifier string }
 	groups := map[group][]string{}
-	for _, attr := range attrs {
-		scope, _, _ := strings.Cut(attr.AttributeName, ".")
-		key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
-		groups[key] = append(groups[key], attr.AttributeName)
+	var primaryOrgID string
+	if recordPurge {
+		var err error
+		if primaryOrgID, err = purge.PrimaryOrgID(ctx, orgID); err != nil {
+			return err
+		}
+		for _, attr := range attrs {
+			scope, _, _ := strings.Cut(attr.AttributeName, ".")
+			key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
+			groups[key] = append(groups[key], attr.AttributeName)
+		}
 	}
-	err = profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
 		if err := deleteAttrs(txCtx); err != nil {
 			return err
 		}

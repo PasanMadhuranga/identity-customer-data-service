@@ -392,3 +392,36 @@ func TestDeletingAnAttributeDeletesTheSharingPoliciesOfItsRules(t *testing.T) {
 	assert.Zero(t, env.countOrphanTargets(t))
 	assert.Len(t, env.traitsOfChild(t), 3)
 }
+
+func TestAFailedPolicyDeleteKeepsTheAttributeAndItsPolicies(t *testing.T) {
+	env := newSharedTraitsEnv(t)
+	// Without the target table, the delete of a policy fails after the attribute delete ran.
+	_, err := env.db.Exec(`DROP TABLE resource_sharing_policy_target`)
+	require.NoError(t, err)
+	attrID := env.attributeIDs[0]
+
+	removed := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": attrID})
+
+	require.Equal(t, http.StatusInternalServerError, removed.Code, removed.Body.String())
+	got := env.call(t, env.h.GetProfileSchemaAttributeByID, http.MethodGet, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": attrID})
+	assert.Equal(t, http.StatusOK, got.Code, "the attribute stays")
+	var rules int
+	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM unification_rules WHERE rule_id = $1`,
+		env.ruleID).Scan(&rules))
+	assert.Equal(t, 1, rules, "the rule on the attribute stays")
+	assert.Equal(t, 3, env.countPolicies(t, model.SharingResourceType), "the policies of the attributes stay")
+	assert.Equal(t, 1, env.countPolicies(t, "UNIFICATION_RULE"), "the policy of the rule stays")
+
+	err = schemaProvider.NewProfileSchemaProvider().GetProfileSchemaService().
+		DeleteProfileSchemaAttributesByScope(context.Background(), env.orgID, constants.Traits)
+	require.Error(t, err)
+	assert.Equal(t, 3, env.countPolicies(t, model.SharingResourceType), "a failed scope delete keeps them too")
+	inScope := env.call(t, env.h.GetProfileSchemaAttributeForScope, http.MethodGet, env.auth.ValidToken, "", "",
+		traitScope())
+	require.Equal(t, http.StatusOK, inScope.Code)
+	var attrs []model.ProfileSchemaAttribute
+	require.NoError(t, json.Unmarshal(inScope.Body.Bytes(), &attrs))
+	assert.Len(t, attrs, 4, "the attributes of the scope stay")
+}

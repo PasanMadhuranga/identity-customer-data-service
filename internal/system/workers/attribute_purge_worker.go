@@ -46,6 +46,9 @@ const (
 	attributePurgeProgressEvery = 100000
 )
 
+// afterAttributePurgeBatch runs once the progress of a batch is stored. Tests set it to hold a purge between batches.
+var afterAttributePurgeBatch = func() {}
+
 func init() {
 	jobs.Register(purge.JobType, attributePurgeHandler{})
 }
@@ -225,6 +228,7 @@ func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) e
 		if err := r.saveProgress(); err != nil {
 			return err
 		}
+		afterAttributePurgeBatch()
 		read += len(batch.ProfileIDs)
 		if read%attributePurgeProgressEvery < attributePurgeBatchSize {
 			logger.Info(fmt.Sprintf("Attribute purge %s has read %d profiles of organization %s and changed %d",

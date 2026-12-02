@@ -32,7 +32,10 @@ import (
 	schemaProvider "github.com/wso2/identity-customer-data-service/internal/profile_schema/provider"
 	sharingModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	sharingStore "github.com/wso2/identity-customer-data-service/internal/sharing/store"
+	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	urStore "github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
 
 const childOrgID = "child-org-id"
@@ -424,4 +427,31 @@ func TestAFailedPolicyDeleteKeepsTheAttributeAndItsPolicies(t *testing.T) {
 	var attrs []model.ProfileSchemaAttribute
 	require.NoError(t, json.Unmarshal(inScope.Body.Bytes(), &attrs))
 	assert.Len(t, attrs, 4, "the attributes of the scope stay")
+}
+
+// TestDeletingAnAttributeDropsTheCachedRulesOnIt covers the rule cache: the database deletes the rule on a deleted
+// attribute, and the rules read after the delete must not still hold it.
+func TestDeletingAnAttributeDropsTheCachedRulesOnIt(t *testing.T) {
+	enabled, disabled := true, false
+	cm, err := cache.Initialize(config.CacheConfig{Enabled: &enabled})
+	require.NoError(t, err)
+	urStore.InitializeCache(cm)
+	t.Cleanup(func() {
+		off, err := cache.Initialize(config.CacheConfig{Enabled: &disabled})
+		require.NoError(t, err)
+		urStore.InitializeCache(off)
+	})
+	env := newSharedTraitsEnv(t)
+	ctx := context.Background()
+	cached, err := urStore.GetUnificationRules(ctx, env.orgID)
+	require.NoError(t, err)
+	require.Len(t, cached, 1, "the rule is cached")
+
+	removed := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": env.attributeIDs[0]})
+	require.Equal(t, http.StatusNoContent, removed.Code, removed.Body.String())
+
+	rules, err := urStore.GetUnificationRules(ctx, env.orgID)
+	require.NoError(t, err)
+	assert.Empty(t, rules, "the rule on the deleted attribute")
 }

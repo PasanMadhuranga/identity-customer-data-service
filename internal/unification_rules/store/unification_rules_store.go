@@ -99,6 +99,12 @@ func invalidateRulesCache(ctx context.Context) {
 	_ = rulesCache.Clear(context.WithoutCancel(ctx))
 }
 
+// InvalidateRulesCache drops every cached rule set, for a write that deletes rules outside this store, such as the
+// delete of the schema attributes they are on.
+func InvalidateRulesCache(ctx context.Context) {
+	invalidateRulesCache(ctx)
+}
+
 // GetUnificationRules returns the organization's unification rules and caches them per organization.
 func GetUnificationRules(ctx context.Context, orgID string) ([]model.UnificationRule, error) {
 	// An organization that CDS does not know gets an empty key, which matches no row.

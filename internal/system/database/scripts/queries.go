@@ -965,6 +965,10 @@ var EndBackgroundJobBatch = newQuery("CDS-JOB-10",
 	`UPDATE background_jobs SET status = $1, lease_owner = NULL, lease_until = NULL, updated_at = $2
 	WHERE job_type = $3 AND primary_org_id = $4 AND status = 'running'`)
 
+// RenewBackgroundJobLease extends the lease of a job, without a change to its progress.
+var RenewBackgroundJobLease = newQuery("CDS-JOB-15",
+	`UPDATE background_jobs SET lease_until = $1, updated_at = $2 WHERE job_id = $3`)
+
 // MarkBackgroundJobDone records that a job did all its work. The row is kept for a while, so that every node sees
 // the job end at its next check before the row goes.
 var MarkBackgroundJobDone = newQuery("CDS-JOB-13",

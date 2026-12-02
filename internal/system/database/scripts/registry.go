@@ -171,6 +171,7 @@ func AllQueries() map[string]model.DBQuery {
 		"UpdateBackgroundJobPayload":           UpdateBackgroundJobPayload,
 		"FailBackgroundJob":                    FailBackgroundJob,
 		"EndBackgroundJobBatch":                EndBackgroundJobBatch,
+		"RenewBackgroundJobLease":              RenewBackgroundJobLease,
 		"MarkBackgroundJobDone":                MarkBackgroundJobDone,
 		"DeleteDoneBackgroundJobs":             DeleteDoneBackgroundJobs,
 		"DeleteBackgroundJob":                  DeleteBackgroundJob,

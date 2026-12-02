@@ -38,11 +38,15 @@ import (
 const (
 	// Check is how often a node reads the jobs.
 	Check = 30 * time.Second
-	// Lease is how long a node holds a job without renewing it.
-	Lease = 2 * time.Minute
 	// releaseTimeout bounds giving up the lease of a job when the server stops.
 	releaseTimeout = 5 * time.Second
 )
+
+// Lease is how long a node holds a job without renewing it. While a run works, the runner renews
+// the lease every quarter of it, so that a step that saves no progress for longer than the lease,
+// such as the backfill of a large organization, keeps the job. A variable, so that the tests can
+// shorten it.
+var Lease = 2 * time.Minute
 
 // SaveFunc stores the progress of a run and renews its lease. It returns the job as stored, or ErrLost when the job
 // is gone or another node holds it.
@@ -285,6 +289,11 @@ func (r *runner) runJob(ctx context.Context, handler Handler, head Job) bool {
 	}
 	job := claimed
 	started := time.Now()
+	// The run stops when the runner finds that another node took the job over, or that it was
+	// cancelled, so that two nodes never do its work at once.
+	runCtx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
+	stopRenewal := r.keepLease(runCtx, job.JobID, stopRun)
 	save := func(progress string) (*Job, error) {
 		stored, err := SaveProgress(ctx, *job, progress, time.Now().UTC(), Lease)
 		if err != nil {
@@ -294,7 +303,11 @@ func (r *runner) runJob(ctx context.Context, handler Handler, head Job) bool {
 		return stored, nil
 	}
 
-	err = handler.Run(ctx, job, save)
+	err = handler.Run(runCtx, job, save)
+	stopRenewal()
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(runCtx), ErrLost) {
+		err = ErrLost
+	}
 	elapsed := time.Since(started).Round(time.Second)
 	switch {
 	case err == nil:
@@ -336,4 +349,43 @@ func (r *runner) runJob(ctx context.Context, handler Handler, head Job) bool {
 		}
 	}
 	return true
+}
+
+// keepLease renews the lease of the job every quarter of Lease until the returned function is called. When
+// the job is gone, or another node holds it, it stops the run with ErrLost. A renewal that fails for
+// another reason is tried again at the next tick; if the lease ends meanwhile, the next renewal
+// finds the job lost.
+func (r *runner) keepLease(ctx context.Context, jobID string, lost context.CancelCauseFunc) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer utils.RecoverPanic("background job lease renewal")
+		ticker := time.NewTicker(Lease / 4)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				err := RenewLease(ctx, jobID, r.owner, time.Now().UTC(), Lease)
+				switch {
+				case errors.Is(err, ErrLost):
+					log.GetLogger().Warn(fmt.Sprintf("Background job %s was cancelled, or another node took it "+
+						"over. Its run stops", jobID))
+					lost(ErrLost)
+					return
+				case err != nil && ctx.Err() == nil:
+					log.GetLogger().Debug(fmt.Sprintf("Could not renew the lease of background job %s", jobID),
+						log.Error(err))
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
 }

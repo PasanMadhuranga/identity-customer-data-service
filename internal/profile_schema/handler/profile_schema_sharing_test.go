@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	schemaProvider "github.com/wso2/identity-customer-data-service/internal/profile_schema/provider"
 	sharingModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	sharingStore "github.com/wso2/identity-customer-data-service/internal/sharing/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -259,4 +260,168 @@ func TestSchemaSharingRefusesAttributesThatCannotBeShared(t *testing.T) {
 		`{"child_orgs":{"mode":"all"}}`, map[string]string{"scope": constants.Traits, "attrID": inScope[0].AttributeID})
 
 	assert.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+}
+
+// sharedTraitsEnv is an organization with a child that receives two trait attributes, a complex trait
+// attribute with its sub-attribute, and a unification rule on one of the attributes.
+type sharedTraitsEnv struct {
+	*schemaHandlerEnv
+	// attributeIDs are the attributes that own the policies.
+	attributeIDs []string
+	// subAttributeID is the sub-attribute that the child receives with the complex attribute.
+	subAttributeID string
+	ruleID         string
+}
+
+func newSharedTraitsEnv(t *testing.T) *sharedTraitsEnv {
+	t.Helper()
+	env := newSchemaHandlerEnv(t)
+	env.withChild(t)
+	attrs := env.addTraits(t, "traits.city", "traits.age", "traits.address.street")
+	complexBody := `[{"attribute_name":"traits.address","value_type":"complex","merge_strategy":"overwrite",` +
+		`"sub_attributes":[{"attribute_id":"` + attrs[2].AttributeID + `","attribute_name":"traits.address.street"}]}]`
+	added := env.call(t, env.h.AddProfileSchemaAttributesForScope, http.MethodPost, env.auth.ValidToken, "/traits",
+		complexBody, traitScope())
+	require.Equal(t, http.StatusCreated, added.Code, added.Body.String())
+	var address []model.ProfileSchemaAttribute
+	require.NoError(t, json.Unmarshal(added.Body.Bytes(), &address))
+	require.Len(t, address, 1)
+
+	shared := &sharedTraitsEnv{schemaHandlerEnv: env,
+		attributeIDs:   []string{attrs[0].AttributeID, attrs[1].AttributeID, address[0].AttributeID},
+		subAttributeID: attrs[2].AttributeID}
+	selected := `{"child_orgs":{"mode":"selected","orgs":[{"org_id":"` + childOrgID + `","reach":"org"}]}}`
+	for i, id := range shared.attributeIDs {
+		body := `{"child_orgs":{"mode":"all"}}`
+		if i == 1 {
+			body = selected
+		}
+		created := env.call(t, env.h.CreateSharingPolicy, http.MethodPost, env.auth.ValidToken, "", body,
+			map[string]string{"scope": constants.Traits, "attrID": id})
+		require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	}
+
+	shared.ruleID = "rule-city"
+	_, err := env.db.Exec(`INSERT INTO unification_rules (rule_id, rule_name, property_name, property_id, priority,
+		is_active, org_id) VALUES ($1, 'city', 'traits.city', $2, 1, true, $3)`,
+		shared.ruleID, attrs[0].AttributeID, env.orgID)
+	require.NoError(t, err)
+	require.NoError(t, sharingStore.CreatePolicy(context.Background(), sharingModel.Policy{
+		PolicyID:        "rule-policy",
+		ResourceType:    "UNIFICATION_RULE",
+		ResourceID:      shared.ruleID,
+		OwningOrgID:     env.orgID,
+		InitiatingOrgID: env.orgID,
+		Targets:         []sharingModel.Target{{Scope: sharingModel.ScopeAllChildren, OrgID: env.orgID}},
+	}))
+
+	require.Equal(t, 3, shared.countPolicies(t, model.SharingResourceType))
+	require.Equal(t, 1, shared.countPolicies(t, "UNIFICATION_RULE"))
+	require.Len(t, shared.traitsOfChild(t), 4, "the child receives the shared attributes and the sub-attribute")
+	return shared
+}
+
+func (e *sharedTraitsEnv) countPolicies(t *testing.T, resourceType string) int {
+	t.Helper()
+	var count int
+	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM resource_sharing_policy WHERE resource_type = $1`,
+		resourceType).Scan(&count))
+	return count
+}
+
+func (e *sharedTraitsEnv) countOrphanTargets(t *testing.T) int {
+	t.Helper()
+	var count int
+	require.NoError(t, e.db.QueryRow(`SELECT COUNT(*) FROM resource_sharing_policy_target t WHERE NOT EXISTS
+		(SELECT 1 FROM resource_sharing_policy p WHERE p.policy_id = t.policy_id)`).Scan(&count))
+	return count
+}
+
+func (e *sharedTraitsEnv) traitsOfChild(t *testing.T) []model.ProfileSchemaAttribute {
+	t.Helper()
+	view := e.callAsChild(t, e.h.GetProfileSchemaAttributeForScope, http.MethodGet, "", traitScope())
+	require.Equal(t, http.StatusOK, view.Code, view.Body.String())
+	var inScope []model.ProfileSchemaAttribute
+	require.NoError(t, json.Unmarshal(view.Body.Bytes(), &inScope))
+	return inScope
+}
+
+// assertUnshared checks that the deleted attributes and the rule on them have no policies, and
+// that the child no longer receives the attributes. The access policy of the organization stays.
+func (e *sharedTraitsEnv) assertUnshared(t *testing.T) {
+	t.Helper()
+	assert.Zero(t, e.countPolicies(t, model.SharingResourceType), "the policies of the deleted attributes")
+	assert.Zero(t, e.countPolicies(t, "UNIFICATION_RULE"), "the policy of the rule on a deleted attribute")
+	assert.Zero(t, e.countOrphanTargets(t), "the targets of the deleted policies")
+	assert.Equal(t, 1, e.countPolicies(t, sharingModel.ResourceOrganizationAccess))
+	assert.Empty(t, e.traitsOfChild(t))
+	for _, id := range append([]string{e.subAttributeID}, e.attributeIDs...) {
+		byID := e.callAsChild(t, e.h.GetProfileSchemaAttributeByID, http.MethodGet, "",
+			map[string]string{"scope": constants.Traits, "attrID": id})
+		assert.Equal(t, http.StatusNotFound, byID.Code, byID.Body.String())
+	}
+}
+
+func TestDeletingAScopeDeletesTheSharingPoliciesOfItsAttributes(t *testing.T) {
+	env := newSharedTraitsEnv(t)
+
+	require.NoError(t, schemaProvider.NewProfileSchemaProvider().GetProfileSchemaService().
+		DeleteProfileSchemaAttributesByScope(context.Background(), env.orgID, constants.Traits))
+
+	env.assertUnshared(t)
+}
+
+func TestDeletingTheSchemaDeletesTheSharingPoliciesOfItsAttributes(t *testing.T) {
+	env := newSharedTraitsEnv(t)
+
+	require.NoError(t, schemaProvider.NewProfileSchemaProvider().GetProfileSchemaService().
+		DeleteProfileSchema(context.Background(), env.orgID))
+
+	env.assertUnshared(t)
+}
+
+func TestDeletingAnAttributeDeletesTheSharingPoliciesOfItsRules(t *testing.T) {
+	env := newSharedTraitsEnv(t)
+
+	removed := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": env.attributeIDs[0]})
+
+	require.Equal(t, http.StatusNoContent, removed.Code, removed.Body.String())
+	assert.Equal(t, 2, env.countPolicies(t, model.SharingResourceType), "the other attributes stay shared")
+	assert.Zero(t, env.countPolicies(t, "UNIFICATION_RULE"), "the policy of the rule on the deleted attribute")
+	assert.Zero(t, env.countOrphanTargets(t))
+	assert.Len(t, env.traitsOfChild(t), 3)
+}
+
+func TestAFailedPolicyDeleteKeepsTheAttributeAndItsPolicies(t *testing.T) {
+	env := newSharedTraitsEnv(t)
+	// Without the target table, the delete of a policy fails after the attribute delete ran.
+	_, err := env.db.Exec(`DROP TABLE resource_sharing_policy_target`)
+	require.NoError(t, err)
+	attrID := env.attributeIDs[0]
+
+	removed := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": attrID})
+
+	require.Equal(t, http.StatusInternalServerError, removed.Code, removed.Body.String())
+	got := env.call(t, env.h.GetProfileSchemaAttributeByID, http.MethodGet, env.auth.ValidToken, "", "",
+		map[string]string{"scope": constants.Traits, "attrID": attrID})
+	assert.Equal(t, http.StatusOK, got.Code, "the attribute stays")
+	var rules int
+	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM unification_rules WHERE rule_id = $1`,
+		env.ruleID).Scan(&rules))
+	assert.Equal(t, 1, rules, "the rule on the attribute stays")
+	assert.Equal(t, 3, env.countPolicies(t, model.SharingResourceType), "the policies of the attributes stay")
+	assert.Equal(t, 1, env.countPolicies(t, "UNIFICATION_RULE"), "the policy of the rule stays")
+
+	err = schemaProvider.NewProfileSchemaProvider().GetProfileSchemaService().
+		DeleteProfileSchemaAttributesByScope(context.Background(), env.orgID, constants.Traits)
+	require.Error(t, err)
+	assert.Equal(t, 3, env.countPolicies(t, model.SharingResourceType), "a failed scope delete keeps them too")
+	inScope := env.call(t, env.h.GetProfileSchemaAttributeForScope, http.MethodGet, env.auth.ValidToken, "", "",
+		traitScope())
+	require.Equal(t, http.StatusOK, inScope.Code)
+	var attrs []model.ProfileSchemaAttribute
+	require.NoError(t, json.Unmarshal(inScope.Body.Bytes(), &attrs))
+	assert.Len(t, attrs, 4, "the attributes of the scope stay")
 }

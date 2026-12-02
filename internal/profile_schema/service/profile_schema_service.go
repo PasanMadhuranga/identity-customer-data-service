@@ -45,6 +45,8 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
+	urModel "github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
+	urStore "github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
 
 // ProfileSchemaServiceInterface defines the operations on the profile schema and its sharing policies.
@@ -708,13 +710,17 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		}
 	}
 
-	if err := deleteAndPurge(ctx, orgID, []model.ProfileSchemaAttribute{attribute}, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID)
-	}); err != nil {
+	deleted := []model.ProfileSchemaAttribute{attribute}
+	shared, err := sharedResourcesOf(ctx, orgID, deleted)
+	if err != nil {
 		return err
 	}
-	// Deleting the attribute deletes its sharing policies.
-	return sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, attributeID)
+	return deleteAndPurge(ctx, orgID, deleted, func(txCtx context.Context) error {
+		if err := psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
+	})
 }
 
 // DeleteProfileSchemaAttributesByScope deletes the organization's schema attributes in the scope. Sub
@@ -732,8 +738,15 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	if err != nil {
 		return err
 	}
+	shared, err := sharedResourcesOf(ctx, orgID, attrs)
+	if err != nil {
+		return err
+	}
 	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope)
+		if err := psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
 	})
 }
 
@@ -820,32 +833,97 @@ func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID st
 	if err != nil {
 		return err
 	}
-	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
-		return psstr.DeleteProfileSchema(txCtx, orgID)
-	})
-}
-
-// deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no
-// deleted attribute leaves its values behind, then wakes the background job runner. Deleting an attribute does
-// not remove its values from the profiles; the purge job does. Without the job table, as on a database created
-// before it, the attributes are deleted as before and their values stay.
-func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
-	deleteAttrs func(ctx context.Context) error) error {
-	if !jobs.Available(ctx) {
-		return deleteAttrs(ctx)
+	// The delete keeps the identity attributes, which the identity server owns.
+	deleted := make([]model.ProfileSchemaAttribute, 0, len(attrs))
+	for _, attr := range attrs {
+		if scope, _, _ := strings.Cut(attr.AttributeName, "."); scope != constants.IdentityAttributes {
+			deleted = append(deleted, attr)
+		}
 	}
-	primaryOrgID, err := purge.PrimaryOrgID(ctx, orgID)
+	shared, err := sharedResourcesOf(ctx, orgID, deleted)
 	if err != nil {
 		return err
 	}
+	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+		if err := psstr.DeleteProfileSchema(txCtx, orgID); err != nil {
+			return err
+		}
+		return shared.deletePolicies(txCtx)
+	})
+}
+
+// sharedResources are the resources whose sharing policies go when schema attributes are deleted: the
+// attributes, and the unification rules on them, which the database deletes with the attributes.
+type sharedResources struct {
+	attributeIDs []string
+	ruleIDs      []string
+}
+
+// sharedResourcesOf returns the attributes and the unification rules of the organization on them. It reads the
+// rules before the attributes are deleted, since the rules go with them. It returns nothing when organization
+// management is disabled, because then no resource has a policy.
+func sharedResourcesOf(ctx context.Context, orgID string,
+	attrs []model.ProfileSchemaAttribute) (sharedResources, error) {
+	var resources sharedResources
+	if !config.OrganizationManagementEnabled() || len(attrs) == 0 {
+		return resources, nil
+	}
+	deleted := make(map[string]bool, len(attrs))
+	for _, attr := range attrs {
+		deleted[attr.AttributeID] = true
+		resources.attributeIDs = append(resources.attributeIDs, attr.AttributeID)
+	}
+	rules, err := urStore.GetUnificationRules(ctx, orgID)
+	if err != nil {
+		return resources, err
+	}
+	for _, rule := range rules {
+		if deleted[rule.PropertyID] {
+			resources.ruleIDs = append(resources.ruleIDs, rule.RuleID)
+		}
+	}
+	return resources, nil
+}
+
+// deletePolicies deletes the sharing policies of the resources. Called in the transaction that deletes the
+// attributes, so that the attributes and their policies go together or stay together.
+func (r sharedResources) deletePolicies(ctx context.Context) error {
+	for _, id := range r.attributeIDs {
+		if err := sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range r.ruleIDs {
+		if err := sharingService.DeletePoliciesOfResource(ctx, urModel.SharingResourceType, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteAndPurge deletes schema attributes in one transaction, with the work deleteAttrs adds to it, and records
+// the purge of their values in that transaction, so that no deleted attribute leaves its values behind. It then
+// wakes the background job runner. Deleting an attribute does not remove its values from the profiles; the purge
+// job does. Without the job table, as on a database created before it, no purge is recorded and the values stay.
+func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSchemaAttribute,
+	deleteAttrs func(ctx context.Context) error) error {
+	// The check runs before the transaction, since a failed statement aborts a PostgreSQL transaction.
+	recordPurge := jobs.Available(ctx)
 	type group struct{ scope, applicationIdentifier string }
 	groups := map[group][]string{}
-	for _, attr := range attrs {
-		scope, _, _ := strings.Cut(attr.AttributeName, ".")
-		key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
-		groups[key] = append(groups[key], attr.AttributeName)
+	var primaryOrgID string
+	if recordPurge {
+		var err error
+		if primaryOrgID, err = purge.PrimaryOrgID(ctx, orgID); err != nil {
+			return err
+		}
+		for _, attr := range attrs {
+			scope, _, _ := strings.Cut(attr.AttributeName, ".")
+			key := group{scope: scope, applicationIdentifier: attr.ApplicationIdentifier}
+			groups[key] = append(groups[key], attr.AttributeName)
+		}
 	}
-	err = profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
 		if err := deleteAttrs(txCtx); err != nil {
 			return err
 		}

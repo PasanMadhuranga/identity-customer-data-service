@@ -136,9 +136,11 @@ A rule does not only affect profiles written after it. There are three paths by 
 |---|---|---|
 | The profile's next write | Any profile that is written again | Not immediate; never happens for a dormant profile |
 | A write while the rule is newer than the profile | An unrelated edit still brings the profile in | Still needs the profile to be written |
-| The backfill on activation | Every existing profile, immediately | Runs in the background; a restart mid-scan leaves it partial |
+| The backfill on activation | Every existing profile, immediately | Runs in the background, as a [background job](background-jobs.md) |
 
 The backfill is the only one that is both immediate and complete, which is why activating a rule triggers it. The other two are what make the index self-healing for anything it missed.
+
+Each change of a rule records a `blocking_index_reconcile` job for the organization, and for the sub organizations that the rule reaches when it is shared. The job matches the index to the rules that run: it indexes a rule that has no keys, removes the keys of a rule that no longer runs, and indexes again a rule whose keys changed shape. A restart does not lose it: any node resumes it from its progress, and a backfill that stopped part of the way through is done again. A database without the job table runs the same reconcile in the background of the node that took the request, and a restart there loses it.
 
 ---
 

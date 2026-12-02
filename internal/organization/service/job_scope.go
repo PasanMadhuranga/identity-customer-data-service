@@ -112,7 +112,10 @@ func OrgsInScope(tree []model.Organization, primaryOrgID string, batch []jobs.Jo
 			if _, stored := byID[initiator]; stored {
 				add(initiator)
 			} else {
-				in[initiator] = model.Organization{OrgID: initiator, PrimaryOrgID: primaryOrgID}
+				// An organization that is not stored, such as a primary organization without sub
+				// organizations, is active: the request that changed it reached it.
+				in[initiator] = model.Organization{OrgID: initiator, PrimaryOrgID: primaryOrgID,
+					Status: model.StatusActive}
 			}
 		}
 		if scope.ChildOrgs == nil {

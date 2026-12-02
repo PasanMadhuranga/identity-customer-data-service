@@ -34,8 +34,6 @@ import (
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
-	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
-	"github.com/wso2/identity-customer-data-service/internal/unification_rules/reindex"
 )
 
 // childKeys returns the blocking keys of the indexed attribute in the child organization, as
@@ -90,14 +88,7 @@ func (e *handlerEnv) insertChildProfile(t *testing.T) string {
 func TestTheIndexOfASubOrganizationFollowsItsSharedRules(t *testing.T) {
 	env := newHandlerEnv(t)
 	env.withChild(t)
-	reindex.Start()
-	jobs.Start()
-	t.Cleanup(func() {
-		reindex.Stop()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = jobs.Stop(ctx)
-	})
+	startIndexing(t)
 	profile := env.insertChildProfile(t)
 
 	added := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost, activeExactRuleBody, nil)

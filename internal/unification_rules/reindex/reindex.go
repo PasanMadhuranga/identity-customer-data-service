@@ -16,30 +16,36 @@
  * under the License.
  */
 
-// Package reindex keeps the blocking index of each sub organization in line with the unification
-// rules that run in it.
+// Package reindex keeps the blocking index of each organization in line with the unification rules
+// that run in it: the rules of a primary organization, and the shared rules that reach a sub
+// organization.
 //
-// A shared rule runs in each sub organization that it reaches, and the blocking index is per
-// organization. What runs in a sub organization depends on the sharing policies of rules and schema
-// attributes, the organization access, the schema of the primary organization, and the status of
-// the sub organization, so many changes can change it. The service of each reports its changes
+// A change of a rule changes the index of its own organization. A shared rule also runs in each sub
+// organization that it reaches, and the blocking index is per organization. What runs in a sub
+// organization depends on the sharing policies of rules and schema attributes, the organization
+// access, the schema of the primary organization, and the status of the sub organization, so many
+// changes can change it. The service of each reports its changes
 // through a hook that Start registers, and each change records a background job (package jobs) for
 // the tree, with the changed organization as its initiator. The jobs of a tree run in order: one
 // run takes the jobs that wait, and a change reported during the run waits for the next. The scope
-// of a job is the organizations that its change reaches: a change of the status of a sub
-// organization reaches only that sub organization; every other change reaches the organizations
-// below the changed one.
+// of a job is the organizations that its change reaches: a change of a rule reaches its own
+// organization, and the organizations below it when the rule is shared; a change of the status of a
+// sub organization reaches only that sub organization; every other change reaches the
+// organizations below the changed one.
 //
-// The reconcile walks the sub organizations in the order of their IDs, and stores the next one as
-// its progress, so a run that stops resumes there. In each sub organization it compares the
+// A database without the job table records no job. A change of a rule then reconciles its own
+// organization at once, in the background of the node, as before the jobs.
+//
+// The reconcile walks the organizations in the order of their IDs, and stores the next one as
+// its progress, so a run that stops resumes there. In each organization it compares the
 // attributes that have blocking keys with the rules that run now:
 //   - the keys of an attribute that no rule runs on are removed;
 //   - a rule that runs and has no keys is indexed;
-//   - a rule whose keys can have changed shape is indexed again. Only a change to the shared rule
-//     itself can change the shape, so these changes name the attribute of the rule in the payload
-//     of their job.
+//   - a rule whose keys can have changed shape is indexed again. Only a change to the rule itself
+//     can change the shape, so these changes name the attribute of the rule in the payload of their
+//     job.
 //
-// Each step gives the same result when it runs again, so a sub organization that a stop cuts off is
+// Each step gives the same result when it runs again, so an organization that a stop cuts off is
 // simply done again.
 package reindex
 
@@ -47,6 +53,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	irStore "github.com/wso2/identity-customer-data-service/internal/identity_resolution/store"
@@ -77,7 +84,10 @@ const (
 	ActionRebuild = "rebuild_blocking_keys"
 )
 
-const requestJobName = "sub organization index reconcile request"
+const (
+	requestJobName  = "index reconcile request"
+	inMemoryJobName = "unification rule index reconcile"
+)
 
 // requestTimeout bounds the record of the job in the request of a change.
 const requestTimeout = 10 * time.Second
@@ -105,7 +115,7 @@ var (
 	removeIndex   = worker.DeleteAttributeIndex
 )
 
-// change is a change that can change the rules that run in the sub organizations of a tree.
+// change is a change that can change the rules that run in the organizations of a tree.
 type change struct {
 	// OrgID names the primary organization or any organization of its tree.
 	OrgID string
@@ -114,16 +124,22 @@ type change struct {
 	RuleID string
 	// Property names the attribute of the rule, when the rule can no longer be read.
 	Property string
-	// SubOrgOnly says that only the sub organization OrgID changed, and not the rest of its tree.
-	SubOrgOnly bool
+	// Scope is the organizations that the change reaches, relative to OrgID.
+	Scope jobs.Scope
+	// OwnRules says that OrgID changed its own rules. Only a primary organization writes rules, so
+	// an OrgID that is not stored, as for an organization without sub organizations, is its own
+	// tree. Without the job table, such a change is reconciled in the background of the node.
+	OwnRules bool
 }
 
 // Start registers the job type, and the hooks of the services whose changes can change the rules
-// that run in a sub organization. It registers the hooks only when organization management is
-// enabled, because otherwise no rule runs in a sub organization. The server calls it before it
+// that run in an organization. A change of a rule changes the index of its own organization, so
+// its hook is always registered. The other hooks are registered only when organization management
+// is enabled, because otherwise no rule runs in a sub organization. The server calls it before it
 // starts the job runner.
 func Start() {
 	jobs.Register(JobType, handler{})
+	urService.RegisterRuleChangeFunc(onRuleChange)
 	if !config.OrganizationManagementEnabled() {
 		return
 	}
@@ -131,49 +147,53 @@ func Start() {
 	sharingService.RegisterOrgAccessChangeFunc(onOrgAccessChange)
 	sharingService.RegisterPolicyChangeFunc(onPolicyChange)
 	schemaService.RegisterSchemaChangeFunc(onSchemaChange)
-	urService.RegisterSharedRuleChangeFunc(onSharedRuleChange)
 }
 
 // A status change of a sub organization changes only what runs in it.
 func onSubOrgStatusChange(orgID string) {
-	submit(change{OrgID: orgID, SubOrgOnly: true})
+	submit(change{OrgID: orgID, Scope: jobs.ScopeSelf})
 }
 
 func onOrgAccessChange(primaryOrgID string) {
-	submit(change{OrgID: primaryOrgID})
+	submit(change{OrgID: primaryOrgID, Scope: jobs.ScopeBelow})
 }
 
 // A policy of a rule changes where the rule runs, so its keys are rebuilt where it still runs. A
 // policy of a schema attribute changes where rules on the attribute can run.
 func onPolicyChange(ownerOrgID, resourceType, resourceID string) {
 	if resourceType == model.SharingResourceType {
-		submit(change{OrgID: ownerOrgID, RuleID: resourceID})
+		submit(change{OrgID: ownerOrgID, RuleID: resourceID, Scope: jobs.ScopeBelow})
 		return
 	}
-	submit(change{OrgID: ownerOrgID})
+	submit(change{OrgID: ownerOrgID, Scope: jobs.ScopeBelow})
 }
 
 func onSchemaChange(orgID string) {
-	submit(change{OrgID: orgID})
+	submit(change{OrgID: orgID, Scope: jobs.ScopeBelow})
 }
 
-// A shared rule whose key shape changed, or that was deleted, is rebuilt where it runs. A rule that
-// is deleted and created again before the job runs can have another shape.
-func onSharedRuleChange(c urService.SharedRuleChange) {
-	if c.KeyShapeChanged || c.Deleted {
-		submit(change{OrgID: c.OrgID, RuleID: c.RuleID, Property: c.PropertyName})
-		return
+// A change of a rule reconciles its own organization, and the organizations below it when the rule
+// is shared. A rule whose key shape changed, or that was deleted, is rebuilt where it runs: a rule
+// that is deleted and created again before the job runs can have another shape.
+func onRuleChange(c urService.RuleChange) {
+	scope := jobs.ScopeSelf
+	if c.Shared {
+		scope = jobs.ScopeSubtree
 	}
-	submit(change{OrgID: c.OrgID})
+	property := ""
+	if c.KeyShapeChanged || c.Deleted {
+		property = c.PropertyName
+	}
+	submit(change{OrgID: c.OrgID, Property: property, Scope: scope, OwnRules: true})
 }
 
 // Stop removes the hooks that Start registered.
 func Stop() {
+	urService.RegisterRuleChangeFunc(nil)
 	orgService.RegisterSubOrgStatusChangeFunc(nil)
 	sharingService.RegisterOrgAccessChangeFunc(nil)
 	sharingService.RegisterPolicyChangeFunc(nil)
 	schemaService.RegisterSchemaChangeFunc(nil)
-	urService.RegisterSharedRuleChangeFunc(nil)
 }
 
 // submit records the reconcile of the tree of the changed organization. The service calls it after
@@ -208,12 +228,20 @@ func retryLater(c change, attempt int, err error) {
 }
 
 func record(ctx context.Context, c change) error {
-	if !jobsAvailable(ctx) {
+	available := jobsAvailable(ctx)
+	if !available && !c.OwnRules {
 		return nil
 	}
 	org, err := orgByID(ctx, c.OrgID)
-	if err != nil || org == nil {
+	if err != nil {
 		return err
+	}
+	primaryOrgID := c.OrgID
+	switch {
+	case org != nil:
+		primaryOrgID = org.PrimaryOrgID
+	case !c.OwnRules:
+		return nil
 	}
 	property := c.Property
 	if property == "" && c.RuleID != "" {
@@ -222,12 +250,12 @@ func record(ctx context.Context, c change) error {
 			property = rule.PropertyName
 		}
 	}
-	// A change reaches the organizations below the changed one. A status change reaches only the
-	// sub organization itself.
-	action, scope := ActionReconcile, jobs.ScopeBelow
-	if c.SubOrgOnly {
-		scope = jobs.ScopeSelf
+	scope := c.Scope
+	if !scope.Self && scope.ChildOrgs == nil {
+		// A change without a scope reaches the organizations below the changed one.
+		scope = jobs.ScopeBelow
 	}
+	action := ActionReconcile
 	var res *Resource
 	if property != "" {
 		action, res = ActionRebuild, &Resource{AttributeNames: []string{property}}
@@ -236,11 +264,38 @@ func record(ctx context.Context, c change) error {
 	if err != nil {
 		return err
 	}
-	if _, err := enqueue(ctx, JobType, c.OrgID, org.PrimaryOrgID, payload); err != nil {
+	if !available {
+		reconcileInMemory(jobs.Job{JobID: "in-memory-" + c.OrgID, JobType: JobType, PrimaryOrgID: primaryOrgID,
+			InitiatorOrgID: c.OrgID, Payload: payload})
+		return nil
+	}
+	if _, err := enqueue(ctx, JobType, c.OrgID, primaryOrgID, payload); err != nil {
 		return err
 	}
 	wake()
 	return nil
+}
+
+// inMemory runs the reconciles of a database without the job table one at a time, so that two of
+// them never write the same index at once.
+var inMemory sync.Mutex
+
+// reconcileInMemory runs the job in the background of this node, with its progress kept in memory,
+// for a database without the job table. A stop of the node loses it, as it did before the jobs.
+func reconcileInMemory(job jobs.Job) {
+	runJob(inMemoryJobName, func(ctx context.Context) {
+		inMemory.Lock()
+		defer inMemory.Unlock()
+		save := func(progress string) (*jobs.Job, error) {
+			job.Progress = progress
+			stored := job
+			return &stored, nil
+		}
+		if err := (handler{}).Run(ctx, &job, save); err != nil && ctx.Err() == nil {
+			log.GetLogger().Warn(fmt.Sprintf("Reindexer: failed to reconcile the index of organization '%s'. It "+
+				"is reconciled at its next change.", job.InitiatorOrgID), log.Error(err))
+		}
+	})
 }
 
 // newPayload writes a payload, and leaves out a nil resource.
@@ -301,20 +356,20 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 		batch = []jobs.Job{*job}
 	}
 	rebuild := rebuildOf(batch)
-	subOrgs, err := subOrgsToCheck(ctx, job.PrimaryOrgID, batch)
+	orgs, err := orgsToCheck(ctx, job.PrimaryOrgID, batch)
 	if err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(subOrgs))
-	for id := range subOrgs {
+	ids := make([]string, 0, len(orgs))
+	for id := range orgs {
 		ids = append(ids, id)
 	}
 	return jobs.WalkOrgs(ctx, job, ids, save,
 		func(ctx context.Context, orgID string, state OrgState, saveState func(OrgState) error) error {
-			org := subOrgs[orgID]
+			org := orgs[orgID]
 			plan, err := planOrg(ctx, org, withRedo(rebuild, state.Redo))
 			if err != nil {
-				return fmt.Errorf("plan the blocking index of sub organization %s: %w", orgID, err)
+				return fmt.Errorf("plan the blocking index of organization %s: %w", orgID, err)
 			}
 			if indexing := plan.indexed(); len(indexing) > 0 {
 				if err := saveState(OrgState{Redo: indexing}); err != nil {
@@ -322,11 +377,11 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 				}
 			}
 			if !plan.IsEmpty() {
-				log.GetLogger().Info(fmt.Sprintf("Reindexer: sub organization '%s' — %d attributes to remove, %d "+
+				log.GetLogger().Info(fmt.Sprintf("Reindexer: organization '%s' — %d attributes to remove, %d "+
 					"to rebuild, %d to add", orgID, len(plan.Remove), len(plan.Rebuild), len(plan.Add)))
 			}
 			if err := apply(ctx, orgID, plan); err != nil {
-				return fmt.Errorf("reconcile the blocking index of sub organization %s: %w", orgID, err)
+				return fmt.Errorf("reconcile the blocking index of organization %s: %w", orgID, err)
 			}
 			return nil
 		})
@@ -347,21 +402,19 @@ func withRedo(rebuild map[string]bool, redo []string) map[string]bool {
 	return merged
 }
 
-// subOrgsToCheck returns the sub organizations that the jobs of the batch change, by ID: the union of
-// their scopes. A primary organization is left out, as its rules are its own.
-func subOrgsToCheck(ctx context.Context, primaryID string, batch []jobs.Job) (map[string]orgModel.Organization,
+// orgsToCheck returns the organizations that the jobs of the batch change, by ID: the union of
+// their scopes.
+func orgsToCheck(ctx context.Context, primaryID string, batch []jobs.Job) (map[string]orgModel.Organization,
 	error) {
-	orgs, err := orgsOfJobs(ctx, primaryID, batch)
+	list, err := orgsOfJobs(ctx, primaryID, batch)
 	if err != nil {
 		return nil, fmt.Errorf("read the organizations of the jobs of %s: %w", primaryID, err)
 	}
-	subOrgs := make(map[string]orgModel.Organization, len(orgs))
-	for _, org := range orgs {
-		if !org.IsPrimary() {
-			subOrgs[org.OrgID] = org
-		}
+	orgs := make(map[string]orgModel.Organization, len(list))
+	for _, org := range list {
+		orgs[org.OrgID] = org
 	}
-	return subOrgs, nil
+	return orgs, nil
 }
 
 // planOrg returns the index work that matches the blocking index of the organization to the rules

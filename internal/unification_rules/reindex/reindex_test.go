@@ -471,12 +471,12 @@ func TestAStatusChangeReconcilesOnlyItsSubOrganization(t *testing.T) {
 
 	// Both sub organizations stop being active, but only sub-b reports it, so only sub-b is checked.
 	f.orgs[1].Status, f.orgs[2].Status = orgModel.StatusDisabled, orgModel.StatusDisabled
-	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: jobs.ScopeSelf})
 	assertCalls(t, f, "remove sub-b traits.email")
 
 	// sub-b is active again: its existing profiles are indexed.
 	f.orgs[2].Status = orgModel.StatusActive
-	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: jobs.ScopeSelf})
 	assertCalls(t, f, "index sub-b traits.email deterministic")
 }
 
@@ -508,10 +508,6 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 		"policy of an attribute": func() {
 			onPolicyChange("primary", "SCHEMA_ATTRIBUTE", "attr-1")
 		},
-		"rule change that keeps the shape": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactEmail().RuleID,
-				PropertyName: email})
-		},
 	} {
 		report()
 		if initiator, got := recorded(); initiator != primaryOrg ||
@@ -519,24 +515,127 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 			t.Errorf("%s: got %s %+v, want the whole tree", name, initiator, got)
 		}
 	}
-	for name, report := range map[string]func(){
-		"policy of a rule": func() { onPolicyChange("primary", model.SharingResourceType, exactPhone().RuleID) },
-		"shape change": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactPhone().RuleID,
-				PropertyName: phone, KeyShapeChanged: true})
-		},
-		"rule delete": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: "gone", PropertyName: phone,
-				Deleted: true})
-		},
+	onPolicyChange("primary", model.SharingResourceType, exactPhone().RuleID)
+	if _, got := recorded(); got != `{"action":"rebuild_blocking_keys","scope":{"child_orgs":{"mode":"all"}},`+
+		`"resource":{"attribute_names":["traits.phone"]}}` {
+		t.Errorf("policy of a rule: got %+v, want the organizations below and a rebuild of %s", got, phone)
+	}
+
+	// A change of a rule reaches its own organization, and the organizations below it when the
+	// rule is shared.
+	const (
+		self    = `"scope":{"self":true}`
+		subtree = `"scope":{"self":true,"child_orgs":{"mode":"all"}}`
+		rebuild = `,"resource":{"attribute_names":["traits.phone"]}`
+	)
+	for name, tc := range map[string]struct {
+		change urService.RuleChange
+		want   string
+	}{
+		"a rule is added": {urService.RuleChange{RuleID: "r", PropertyName: phone},
+			`{"action":"reconcile_blocking_keys",` + self + `}`},
+		"a rule changes, and keeps its shape": {urService.RuleChange{RuleID: "r", PropertyName: phone},
+			`{"action":"reconcile_blocking_keys",` + self + `}`},
+		"the shape of a rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone,
+			KeyShapeChanged: true}, `{"action":"rebuild_blocking_keys",` + self + rebuild + `}`},
+		"a rule is deleted": {urService.RuleChange{RuleID: "r", PropertyName: phone, Deleted: true},
+			`{"action":"rebuild_blocking_keys",` + self + rebuild + `}`},
+		"a shared rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone, Shared: true},
+			`{"action":"reconcile_blocking_keys",` + subtree + `}`},
+		"the shape of a shared rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone,
+			KeyShapeChanged: true, Shared: true}, `{"action":"rebuild_blocking_keys",` + subtree + rebuild + `}`},
+		"a shared rule is deleted": {urService.RuleChange{RuleID: "r", PropertyName: phone, Deleted: true,
+			Shared: true}, `{"action":"rebuild_blocking_keys",` + subtree + rebuild + `}`},
 	} {
-		report()
-		want := `{"action":"rebuild_blocking_keys","scope":{"child_orgs":{"mode":"all"}},` +
-			`"resource":{"attribute_names":["traits.phone"]}}`
-		if _, got := recorded(); got != want {
-			t.Errorf("%s: got %+v, want the whole tree and a rebuild of %s", name, got, phone)
+		tc.change.OrgID = primaryOrg
+		onRuleChange(tc.change)
+		if initiator, got := recorded(); initiator != primaryOrg || got != tc.want {
+			t.Errorf("%s: got %s %s, want %s", name, initiator, got, tc.want)
 		}
 	}
+}
+
+func TestARuleChangeReconcilesTheIndexOfItsOwnOrganization(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.setKeys("sub-a", email)
+	ruleChange := func(c urService.RuleChange) {
+		t.Helper()
+		c.OrgID, c.RuleID, c.PropertyName = primaryOrg, exactEmail().RuleID, email
+		onRuleChange(c)
+		if err := f.runJob(t); err != nil {
+			t.Fatalf("the job failed: %v", err)
+		}
+	}
+
+	// A rule that is added, or switched on, indexes the existing profiles of the organization.
+	f.rules[primaryOrg] = []model.UnificationRule{exactEmail()}
+	ruleChange(urService.RuleChange{})
+	assertCalls(t, f, "index primary traits.email deterministic")
+
+	// A rule that keeps its shape changes nothing more. A rule that is not shared leaves the
+	// sub organizations alone.
+	ruleChange(urService.RuleChange{})
+	assertCalls(t, f)
+
+	// A change of the method indexes the rule again.
+	withFuzzy(t, true)
+	f.rules[primaryOrg] = []model.UnificationRule{fuzzyEmail()}
+	ruleChange(urService.RuleChange{KeyShapeChanged: true})
+	assertCalls(t, f, "remove primary traits.email", "index primary traits.email fuzzy")
+
+	// A shared rule also reconciles the sub organizations it reaches.
+	f.rules["sub-a"] = []model.UnificationRule{fuzzyEmail()}
+	ruleChange(urService.RuleChange{KeyShapeChanged: true, Shared: true})
+	assertCalls(t, f, "remove primary traits.email", "index primary traits.email fuzzy",
+		"remove sub-a traits.email", "index sub-a traits.email fuzzy")
+
+	// A rule that is switched off, or deleted, loses its index.
+	f.rules[primaryOrg], f.rules["sub-a"] = nil, nil
+	ruleChange(urService.RuleChange{Deleted: true, Shared: true})
+	assertCalls(t, f, "remove primary traits.email", "remove sub-a traits.email")
+}
+
+func TestARuleChangeOfAnOrganizationWithoutSubOrganizationsIsItsOwnTree(t *testing.T) {
+	f := newFakeTree(t)
+	const solo = "solo"
+	f.rules[solo] = []model.UnificationRule{exactEmail()}
+
+	onRuleChange(urService.RuleChange{OrgID: solo, RuleID: exactEmail().RuleID, PropertyName: email})
+	if len(f.pending) != 1 || f.pending[0].PrimaryOrgID != solo || f.pending[0].InitiatorOrgID != solo {
+		t.Fatalf("the jobs after the change: %+v", f.pending)
+	}
+	if err := f.runJob(t); err != nil {
+		t.Fatalf("the job failed: %v", err)
+	}
+	assertCalls(t, f, "index solo traits.email deterministic")
+
+	// Another change of an organization that is not stored records nothing.
+	onSchemaChange("unknown")
+	onSubOrgStatusChange("unknown")
+	if len(f.pending) != 0 {
+		t.Fatalf("jobs for an organization that is not stored: %+v", f.pending)
+	}
+}
+
+func TestWithoutTheJobTableARuleChangeIsReconciledInTheBackground(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.rules[primaryOrg] = []model.UnificationRule{exactEmail()}
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.available = false
+
+	onRuleChange(urService.RuleChange{OrgID: primaryOrg, RuleID: exactEmail().RuleID, PropertyName: email,
+		Shared: true})
+	if len(f.pending) != 0 {
+		t.Fatalf("a job is recorded without the table: %+v", f.pending)
+	}
+	assertCalls(t, f, "index primary traits.email deterministic", "index sub-a traits.email deterministic")
+
+	// Other changes need the table, as before.
+	onSchemaChange(primaryOrg)
+	assertCalls(t, f)
 }
 
 func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {
@@ -560,7 +659,7 @@ func TestChangesThatWaitRunAsOneBatch(t *testing.T) {
 	f.setKeys("sub-b", email, phone)
 
 	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
-	submit(change{OrgID: "sub-a", SubOrgOnly: true})
+	submit(change{OrgID: "sub-a", Scope: jobs.ScopeSelf})
 	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
 	submit(change{OrgID: "primary", RuleID: exactPhone().RuleID})
 	if err := f.runJob(t); err != nil {

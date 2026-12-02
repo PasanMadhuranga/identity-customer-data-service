@@ -36,7 +36,33 @@ import (
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
+	"github.com/wso2/identity-customer-data-service/internal/unification_rules/reindex"
 )
+
+// startIndexing starts the reindexer and the job runner of this node, as the server does, and
+// stops them when the test ends. A rule change records a job, and the runner reconciles the index.
+func startIndexing(t *testing.T) {
+	t.Helper()
+	startReindexer(t)
+	startJobRunner(t)
+}
+
+func startReindexer(t *testing.T) {
+	t.Helper()
+	reindex.Start()
+	t.Cleanup(reindex.Stop)
+}
+
+func startJobRunner(t *testing.T) {
+	t.Helper()
+	jobs.Start()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = jobs.Stop(ctx)
+	})
+}
 
 // indexWait bounds how long a test waits for a background index job. The jobs touch a
 // handful of rows, so they finish in milliseconds; the bound only has to absorb a slow runner.
@@ -141,10 +167,10 @@ func (e *handlerEnv) waitForKeys(t *testing.T, want []string) {
 	}
 }
 
-// TestRuleChangesIndexExistingProfilesAfterTheRequestEnds covers every rule change that starts
-// background index work. Each runs on a request whose context ends when the handler returns,
-// as it does in the server; before the index jobs had a context of their own, each of them
-// failed at its first query with "context canceled".
+// TestRuleChangesIndexExistingProfilesAfterTheRequestEnds covers every rule change of a primary
+// organization that changes its index. Each runs on a request whose context ends when the handler
+// returns, as it does in the server; the change records a job, and the job runner reconciles the
+// index of the organization.
 func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 	require.NotEqual(t, expectedKeys(constants.AttributeTypePrimitiveExact, "p"),
 		expectedKeys(constants.AttributeTypePhone, "p"),
@@ -152,6 +178,7 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 
 	t.Run("adding an active rule backfills the existing profiles", func(t *testing.T) {
 		env := newHandlerEnv(t)
+		startIndexing(t)
 		first := env.insertProfile(t)
 		second := env.insertProfile(t)
 
@@ -164,6 +191,7 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 
 	t.Run("switching a rule on backfills, and switching it off removes the index", func(t *testing.T) {
 		env := newHandlerEnv(t)
+		startIndexing(t)
 		profile := env.insertProfile(t)
 		rule := env.addRule(t, "Phone", indexedAttribute, 1) // stored inactive
 		ids := map[string]string{"ruleId": rule.RuleID}
@@ -179,6 +207,7 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 
 	t.Run("switching a rule off and at once on again leaves it indexed", func(t *testing.T) {
 		env := newHandlerEnv(t)
+		startIndexing(t)
 		profile := env.insertProfile(t)
 		recorder := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost,
 			activeExactRuleBody, nil)
@@ -203,6 +232,7 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 
 	t.Run("changing the attribute type of an active rule rebuilds the index", func(t *testing.T) {
 		env := newHandlerEnv(t)
+		startIndexing(t)
 		profile := env.insertProfile(t)
 		recorder := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost,
 			activeExactRuleBody, nil)
@@ -219,6 +249,7 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 
 	t.Run("deleting an active rule removes its index", func(t *testing.T) {
 		env := newHandlerEnv(t)
+		startIndexing(t)
 		profile := env.insertProfile(t)
 		recorder := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost,
 			activeExactRuleBody, nil)
@@ -231,4 +262,45 @@ func TestRuleChangesIndexExistingProfilesAfterTheRequestEnds(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
 		env.waitForKeys(t, []string{})
 	})
+}
+
+// TestARuleChangeIsIndexedByANodeThatStartsLater covers a server that stops after the request: the
+// job is recorded with the change, so a node that starts later indexes the existing profiles. The
+// index work of a rule change used to run only in the memory of the node that took the request.
+func TestARuleChangeIsIndexedByANodeThatStartsLater(t *testing.T) {
+	env := newHandlerEnv(t)
+	startReindexer(t)
+	profile := env.insertProfile(t)
+
+	recorder := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost, activeExactRuleBody, nil)
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	time.Sleep(100 * time.Millisecond)
+	require.Empty(t, env.indexKeys(t), "no runner is running")
+	pending, err := jobs.OfTree(context.Background(), env.orgID, reindex.JobType)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "the change is recorded as a job")
+
+	startJobRunner(t)
+	env.waitForKeys(t, expectedKeys(constants.AttributeTypePrimitiveExact, profile))
+}
+
+// TestWithoutTheJobTableARuleChangeIsStillIndexed covers a database created before the job table:
+// a rule change reconciles the index of its organization in the background of the node, as before.
+func TestWithoutTheJobTableARuleChangeIsStillIndexed(t *testing.T) {
+	env := newHandlerEnv(t)
+	_, err := env.db.Exec(`DROP TABLE background_jobs`)
+	require.NoError(t, err)
+	jobs.ResetAvailabilityForTest()
+	t.Cleanup(jobs.ResetAvailabilityForTest)
+	startReindexer(t)
+	profile := env.insertProfile(t)
+
+	recorder := env.callAndEnd(t, env.h.AddUnificationRule, http.MethodPost, activeExactRuleBody, nil)
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	env.waitForKeys(t, expectedKeys(constants.AttributeTypePrimitiveExact, profile))
+
+	recorder = env.callAndEnd(t, env.h.DeleteUnificationRule, http.MethodDelete, "",
+		map[string]string{"ruleId": decodeRule(t, recorder).RuleID})
+	require.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
+	env.waitForKeys(t, []string{})
 }

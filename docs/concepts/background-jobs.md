@@ -7,7 +7,7 @@ The job types today:
 | Type | What it does | Recorded by |
 |---|---|---|
 | `attribute_purge` | Removes the values of deleted schema attributes from the profiles of an organization tree. See [Deleting an attribute](profile-schema.md#deleting-an-attribute). | A schema attribute, scope or schema delete, and the schema sync from IS |
-| `blocking_index_reconcile` | Brings the blocking keys of each sub organization in line with the unification rules that run in it: removes the keys of rules that no longer run there, indexes the rules that run and have no keys, and indexes again a shared rule whose attribute type or method changed. One job per change, run in order for each tree, so one run writes the index of a sub organization. Its progress is the next sub organization, in the order of their IDs. | A change of a shared rule or its sharing policies, of a schema attribute or its sharing policies, of the organization access, or of the organizations of a tree |
+| `blocking_index_reconcile` | Brings the blocking keys of each organization in line with the unification rules that run in it: removes the keys of rules that no longer run there, indexes the rules that run and have no keys, and indexes again a rule whose attribute type or method changed. One job per change, run in order for each tree, so one run at a time writes the index of an organization. Its progress is the organization it is in, in the order of their IDs. | A change of a rule, of the sharing policies of a rule or a schema attribute, of a schema attribute, of the organization access, or of the status of a sub organization |
 
 ---
 
@@ -59,8 +59,8 @@ Each job stores its work as JSON in `payload`, in one shape for every job type:
 | Action | Job type | Scope | Resource |
 |---|---|---|---|
 | `purge_attribute_values` | `attribute_purge` | The organization that deleted the attributes, and every organization below it | `attribute_scope`, `application_identifier` for application data, and `attribute_names` |
-| `reconcile_blocking_keys` | `blocking_index_reconcile` | A sub organization whose status changed, or the organizations below the organization that changed | None |
-| `rebuild_blocking_keys` | `blocking_index_reconcile` | The organizations below the organization that changed | `attribute_names`: the attributes whose keys can have changed shape |
+| `reconcile_blocking_keys` | `blocking_index_reconcile` | The organization whose rule changed, and the organizations below it when the rule is shared; a sub organization whose status changed; or the organizations below the organization whose access, policy or schema changed | None |
+| `rebuild_blocking_keys` | `blocking_index_reconcile` | The same as `reconcile_blocking_keys` | `attribute_names`: the attributes whose keys can have changed shape |
 
 A batch changes the union of the scopes of its jobs.
 

@@ -302,7 +302,8 @@ func (f *b2bFixture) addIdentityAttribute(t *testing.T, name string) profileSche
 // addApplicationAttribute stores an application data attribute of the application in the primary
 // organization through the schema store. The API and the schema service check the application in
 // the identity server, which the test does not run.
-func (f *b2bFixture) addApplicationAttribute(t *testing.T, name, appID string) profileSchemaModel.ProfileSchemaAttribute {
+func (f *b2bFixture) addApplicationAttribute(t *testing.T,
+	name, appID string) profileSchemaModel.ProfileSchemaAttribute {
 	t.Helper()
 	attr := profileSchemaModel.ProfileSchemaAttribute{
 		OrgID: f.primary.ID, AttributeID: uuid.New().String(), AttributeName: name, ApplicationIdentifier: appID,

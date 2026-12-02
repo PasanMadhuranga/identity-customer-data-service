@@ -66,7 +66,8 @@ func (f *ruleSharingFixture) addRule(t *testing.T, name, property string, priori
 }
 
 // childRules returns the rules that the child organization lists, by rule name.
-func (f *ruleSharingFixture) childRules(t *testing.T, org b2bOrg) map[string]unificationModel.UnificationRuleAPIResponse {
+func (f *ruleSharingFixture) childRules(t *testing.T,
+	org b2bOrg) map[string]unificationModel.UnificationRuleAPIResponse {
 	t.Helper()
 	code, body := f.callChild(t, org, f.childToken(t, org), http.MethodGet, "/unification-rules", "")
 	require.Equal(t, http.StatusOK, code, string(body))

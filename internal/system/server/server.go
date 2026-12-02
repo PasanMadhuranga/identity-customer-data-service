@@ -151,10 +151,10 @@ func Run(cdsHome string) {
 	InitializeCaches(cacheManager)
 	for _, setting := range cacheManager.Settings() {
 		if setting.Enabled {
-			log.GetLogger().Info(fmt.Sprintf("Cache %s is enabled with a TTL of %s and a size of %d",
+			log.GetLogger().Debug(fmt.Sprintf("Cache %s is enabled with a TTL of %s and a size of %d",
 				setting.Name, setting.TTL, setting.Size))
 		} else {
-			log.GetLogger().Info(fmt.Sprintf("Cache %s is disabled", setting.Name))
+			log.GetLogger().Debug(fmt.Sprintf("Cache %s is disabled", setting.Name))
 		}
 	}
 

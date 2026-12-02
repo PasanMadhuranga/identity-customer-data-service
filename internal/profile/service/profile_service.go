@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -693,6 +694,11 @@ func hasExistingValue(v interface{}) bool {
 	return true
 }
 
+// isSafeInteger reports whether v is a whole number that float64 represents exactly.
+func isSafeInteger(v float64) bool {
+	return v == math.Trunc(v) && math.Abs(v) <= constants.MaxSafeInteger
+}
+
 func isValidType(value interface{}, expected string, multiValued bool) bool {
 	// The value is personal data, so the record names only the expected type.
 	log.GetLogger().Debug("Validating value type", log.String("expected", expected))
@@ -736,7 +742,7 @@ func isValidType(value interface{}, expected string, multiValued bool) bool {
 				return false
 			}
 			for _, v := range arr {
-				if num, ok := v.(float64); !ok || num != float64(int(num)) {
+				if num, ok := v.(float64); !ok || !isSafeInteger(num) {
 					return false
 				}
 			}
@@ -744,7 +750,7 @@ func isValidType(value interface{}, expected string, multiValued bool) bool {
 		}
 		switch v := value.(type) {
 		case float64:
-			return v == float64(int(v)) // JSON numbers are float64
+			return isSafeInteger(v)
 		case int:
 			return true
 		default:

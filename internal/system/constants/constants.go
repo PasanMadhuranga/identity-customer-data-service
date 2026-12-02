@@ -126,6 +126,12 @@ const FilterRegex = `^[a-zA-Z0-9._-]+$`
 // MaxAttributeDisplayNameLength is the maximum length of a generated attribute display name.
 const MaxAttributeDisplayNameLength = 50
 
+// MaxAttributeNameLength is the size of the attribute_name column in every supported database.
+const MaxAttributeNameLength = 255
+
+// MaxSafeInteger is the largest integer magnitude (2^53) a float64 holds exactly.
+const MaxSafeInteger = 1 << 53
+
 // GetProfilesPageSize is how many profiles are read per page when walking all profiles of an organization.
 const GetProfilesPageSize = 500
 

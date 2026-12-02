@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"unicode/utf16"
 
 	appProvider "github.com/wso2/identity-customer-data-service/internal/application/provider"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
@@ -169,10 +170,24 @@ func (s *ProfileSchemaService) AddProfileSchemaAttributesForScope(
 	return validAttrs, nil
 }
 
+// attributeNameLength counts UTF-16 code units, the strictest unit among the supported databases.
+func attributeNameLength(name string) int {
+	return len(utf16.Encode([]rune(name)))
+}
+
 func (s *ProfileSchemaService) validateSchemaAttribute(ctx context.Context, orgID string,
 	attr model.ProfileSchemaAttribute) (error, bool) {
 	parts := strings.Split(attr.AttributeName, ".")
 	logger := log.GetLogger()
+	if attributeNameLength(attr.AttributeName) > constants.MaxAttributeNameLength {
+		clientError := errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.InvalidAttribute.Code,
+			Message:     errors2.InvalidAttribute.Message,
+			Description: fmt.Sprintf("Attribute name must not exceed %d characters.", constants.MaxAttributeNameLength),
+		}, http.StatusBadRequest)
+		return clientError, false
+	}
+
 	if len(parts) < 2 {
 		clientError := errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.InvalidAttribute.Code,

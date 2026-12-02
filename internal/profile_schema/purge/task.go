@@ -26,7 +26,6 @@ package purge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -38,13 +37,18 @@ import (
 // JobType is the background job type of an attribute purge.
 const JobType = "attribute_purge"
 
-// Task is an attribute purge: the attributes of one scope, and of one application for application data, whose
-// values are removed from the profiles of every organization under the primary organization.
+// Action is the action of the job of an attribute purge.
+const Action = "purge_attribute_values"
+
+// Task is an attribute purge: the attributes of one attribute scope, and of one application for application data,
+// whose values are removed from the profiles of the organization that deleted them and every organization below
+// it.
 type Task struct {
 	JobID        string
 	OrgID        string
 	PrimaryOrgID string
-	Scope        string
+	// Scope is the attribute scope, such as "traits".
+	Scope string
 	// ApplicationIdentifier is the application of application data, and empty for another scope.
 	ApplicationIdentifier string
 	// AttributeNames are full attribute names, such as "traits.tier".
@@ -53,51 +57,37 @@ type Task struct {
 	done bool
 }
 
-// payload is what the job of a purge stores.
-type payload struct {
-	Scope                 string   `json:"scope"`
+// resource is the resource of the job of a purge: the attributes whose values it removes.
+type resource struct {
+	AttributeScope        string   `json:"attribute_scope"`
 	ApplicationIdentifier string   `json:"application_identifier,omitempty"`
 	AttributeNames        []string `json:"attribute_names"`
 }
 
-// Progress is how far a purge got: the last profile it finished, in the organization it was in.
-type Progress struct {
-	OrgID     string `json:"org_id"`
-	ProfileID string `json:"profile_id"`
+// OrgState is the state of a purge in the organization that it is in: the last profile it finished there.
+type OrgState struct {
+	ProfileID string `json:"profile_id,omitempty"`
 }
 
 // TaskOf reads the purge of a job.
 func TaskOf(job jobs.Job) (Task, error) {
-	var p payload
-	if err := json.Unmarshal([]byte(job.Payload), &p); err != nil {
+	payload, err := jobs.PayloadOf(job)
+	if err != nil {
+		return Task{}, err
+	}
+	var r resource
+	if err := payload.ResourceAs(&r); err != nil {
 		return Task{}, fmt.Errorf("read the attribute purge of job %s: %w", job.JobID, err)
 	}
-	return Task{JobID: job.JobID, OrgID: job.InitiatorOrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: p.Scope,
-		ApplicationIdentifier: p.ApplicationIdentifier, AttributeNames: p.AttributeNames}, nil
+	return Task{JobID: job.JobID, OrgID: job.InitiatorOrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: r.AttributeScope,
+		ApplicationIdentifier: r.ApplicationIdentifier, AttributeNames: r.AttributeNames}, nil
 }
 
-// ProgressOf reads the progress of a job. A run that has not started has none.
-func ProgressOf(job jobs.Job) (Progress, error) {
-	var progress Progress
-	if job.Progress == "" {
-		return progress, nil
-	}
-	if err := json.Unmarshal([]byte(job.Progress), &progress); err != nil {
-		return progress, fmt.Errorf("read the progress of job %s: %w", job.JobID, err)
-	}
-	return progress, nil
-}
-
-// Encode writes the progress of a purge as its job stores it.
-func (p Progress) Encode() string {
-	encoded, _ := json.Marshal(p)
-	return string(encoded)
-}
-
-func encodePayload(task Task) string {
-	encoded, _ := json.Marshal(payload{Scope: task.Scope, ApplicationIdentifier: task.ApplicationIdentifier,
-		AttributeNames: task.AttributeNames})
-	return string(encoded)
+// encodePayload writes the payload of the job of a purge. A purge changes the organization that deleted the
+// attributes and every organization below it, as a shared or inherited attribute leaves values in them too.
+func encodePayload(task Task) (string, error) {
+	return jobs.NewPayload(Action, jobs.ScopeSubtree, resource{AttributeScope: task.Scope,
+		ApplicationIdentifier: task.ApplicationIdentifier, AttributeNames: task.AttributeNames})
 }
 
 // Record records the purge of the values of the attributes of a scope. It runs in the transaction of ctx when
@@ -110,7 +100,11 @@ func Record(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifi
 	if len(names) == 0 {
 		return task, nil
 	}
-	job, err := jobs.Enqueue(ctx, JobType, orgID, primaryOrgID, encodePayload(task))
+	payload, err := encodePayload(task)
+	if err != nil {
+		return task, err
+	}
+	job, err := jobs.Enqueue(ctx, JobType, orgID, primaryOrgID, payload)
 	if err != nil {
 		return task, err
 	}
@@ -193,7 +187,11 @@ func Cancel(ctx context.Context, primaryOrgID, scope string, names []string) err
 				return jobs.Delete(txCtx, task.JobID)
 			default:
 				task.AttributeNames = kept
-				return jobs.UpdatePayload(txCtx, task.JobID, encodePayload(task))
+				payload, err := encodePayload(task)
+				if err != nil {
+					return err
+				}
+				return jobs.UpdatePayload(txCtx, task.JobID, payload)
 			}
 		})
 		if err != nil {

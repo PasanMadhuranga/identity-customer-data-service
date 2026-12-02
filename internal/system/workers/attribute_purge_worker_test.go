@@ -136,7 +136,7 @@ func TestPurgeResumesFromItsCursor(t *testing.T) {
 	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
 	_, err = db.Exec(`UPDATE background_jobs SET progress = ?, status = 'running', lease_owner = 'node-gone',
-		lease_until = ? WHERE job_id = ?`, purge.Progress{OrgID: tenantOrg.ID, ProfileID: "p1"}.Encode(),
+		lease_until = ? WHERE job_id = ?`, `{"org_id":"`+tenantOrg.ID+`","state":{"profile_id":"p1"}}`,
 		time.Now().UTC().Add(-time.Minute), task.JobID)
 	require.NoError(t, err)
 

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -122,23 +123,24 @@ func TestDiff(t *testing.T) {
 	}
 }
 
-func TestABatchDoesTheUnionOfTheRequestsOfItsJobs(t *testing.T) {
-	job := func(initiator string, r Request) jobs.Job {
-		return jobs.Job{JobID: initiator, InitiatorOrgID: initiator, PrimaryOrgID: primaryOrg, Payload: encode(r)}
+func TestABatchRebuildsTheUnionOfTheAttributesOfItsJobs(t *testing.T) {
+	job := func(action string, scope jobs.Scope, res *Resource) jobs.Job {
+		payload, err := newPayload(action, scope, res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobs.Job{JobID: action, InitiatorOrgID: primaryOrg, PrimaryOrgID: primaryOrg, Payload: payload}
 	}
-	got := workOf([]jobs.Job{
-		job(primaryOrg, Request{Rebuild: email}),
-		job("sub-a", Request{SubOrgOnly: true}),
-		job(primaryOrg, Request{Rebuild: phone}),
+	got := rebuildOf([]jobs.Job{
+		job(ActionRebuild, jobs.ScopeBelow, &Resource{AttributeNames: []string{email}}),
+		job(ActionReconcile, jobs.ScopeSelf, nil),
+		job(ActionRebuild, jobs.ScopeBelow, &Resource{AttributeNames: []string{phone, email}}),
 	})
-	want := work{tree: true, orgs: map[string]bool{"sub-a": true}, rebuild: map[string]bool{email: true, phone: true}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+	if want := map[string]bool{email: true, phone: true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
-	got = workOf([]jobs.Job{job("sub-a", Request{SubOrgOnly: true}), job("sub-b", Request{SubOrgOnly: true})})
-	want = work{orgs: map[string]bool{"sub-a": true, "sub-b": true}, rebuild: map[string]bool{}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("status changes only: got %+v, want %+v", got, want)
+	if got := rebuildOf([]jobs.Job{job(ActionReconcile, jobs.ScopeBelow, nil)}); len(got) != 0 {
+		t.Fatalf("a reconcile rebuilds nothing: got %v", got)
 	}
 }
 
@@ -177,12 +179,12 @@ func newFakeTree(t *testing.T) *fakeTree {
 	}
 	savedRunJob, savedAfterDelay, savedAvailable, savedEnqueue, savedWake := runJob, afterDelay,
 		jobsAvailable, enqueue, wake
-	savedOrgByID, savedTreeOrgs, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
-		treeOrgs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
+	savedOrgByID, savedOrgsOfJobs, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
+		orgsOfJobs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
 	t.Cleanup(func() {
 		runJob, afterDelay, jobsAvailable, enqueue, wake = savedRunJob, savedAfterDelay,
 			savedAvailable, savedEnqueue, savedWake
-		orgByID, treeOrgs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedTreeOrgs,
+		orgByID, orgsOfJobs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedOrgsOfJobs,
 			savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove
 	})
 
@@ -212,7 +214,9 @@ func newFakeTree(t *testing.T) *fakeTree {
 		}
 		return nil, nil
 	}
-	treeOrgs = func(_ context.Context, _ string) ([]orgModel.Organization, error) { return f.orgs, nil }
+	orgsOfJobs = func(_ context.Context, primaryID string, batch []jobs.Job) ([]orgModel.Organization, error) {
+		return orgService.OrgsInScope(f.orgs, primaryID, batch)
+	}
 	rulesOf = func(_ context.Context, orgID string) ([]model.UnificationRule, error) { return f.rules[orgID], nil }
 	ruleOf = func(_ context.Context, ruleID, orgID string) (*model.UnificationRule, error) {
 		for _, r := range f.rules[orgID] {
@@ -420,7 +424,7 @@ func TestAFailedRunResumesAtTheOrganizationThatFailed(t *testing.T) {
 	}
 	assertCalls(t, f, "remove sub-a traits.email", "index sub-a traits.email deterministic",
 		"remove sub-b traits.email", "index sub-b traits.email deterministic")
-	if len(f.batch) == 0 || f.batch[0].Progress != `{"org_id":"sub-b","redo":["traits.email"]}` {
+	if len(f.batch) == 0 || f.batch[0].Progress != `{"org_id":"sub-b","state":{"redo":["traits.email"]}}` {
 		t.Fatalf("the batch after the failure: %+v", f.batch)
 	}
 
@@ -480,7 +484,7 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 	f := newFakeTree(t)
 	f.addSubOrg("sub-a")
 	f.rules["primary"] = []model.UnificationRule{exactEmail(), exactPhone()}
-	recorded := func() (string, Request) {
+	recorded := func() (string, string) {
 		t.Helper()
 		if len(f.pending) != 1 {
 			t.Fatalf("recorded jobs: %+v", f.pending)
@@ -490,11 +494,12 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 		if job.PrimaryOrgID != f.orgs[0].OrgID {
 			t.Errorf("the job is for the tree of %s", job.PrimaryOrgID)
 		}
-		return job.InitiatorOrgID, requestOf(job)
+		return job.InitiatorOrgID, job.Payload
 	}
 
 	onSubOrgStatusChange("sub-a")
-	if initiator, got := recorded(); initiator != "sub-a" || got != (Request{SubOrgOnly: true}) {
+	if initiator, got := recorded(); initiator != "sub-a" ||
+		got != `{"action":"reconcile_blocking_keys","scope":{"self":true}}` {
 		t.Errorf("status change: got %s %+v", initiator, got)
 	}
 	for name, report := range map[string]func(){
@@ -509,7 +514,8 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 		},
 	} {
 		report()
-		if initiator, got := recorded(); initiator != primaryOrg || got != (Request{}) {
+		if initiator, got := recorded(); initiator != primaryOrg ||
+			got != `{"action":"reconcile_blocking_keys","scope":{"child_orgs":{"mode":"all"}}}` {
 			t.Errorf("%s: got %s %+v, want the whole tree", name, initiator, got)
 		}
 	}
@@ -525,7 +531,9 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 		},
 	} {
 		report()
-		if _, got := recorded(); got != (Request{Rebuild: phone}) {
+		want := `{"action":"rebuild_blocking_keys","scope":{"child_orgs":{"mode":"all"}},` +
+			`"resource":{"attribute_names":["traits.phone"]}}`
+		if _, got := recorded(); got != want {
 			t.Errorf("%s: got %+v, want the whole tree and a rebuild of %s", name, got, phone)
 		}
 	}

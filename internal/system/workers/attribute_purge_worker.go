@@ -88,7 +88,7 @@ func (attributePurgeHandler) Refresh(ctx context.Context, list []jobs.Job) {
 			logger.Debug(fmt.Sprintf("Could not read attribute purge %s", job.JobID), log.Error(err))
 			continue
 		}
-		orgs, err := purge.OrgsOf(ctx, task)
+		orgs, err := purge.OrgsOf(ctx, job)
 		if err != nil {
 			logger.Debug(fmt.Sprintf("Could not read the organizations of attribute purge %s", job.JobID),
 				log.Error(err))
@@ -116,43 +116,27 @@ func (attributePurgeHandler) Refresh(ctx context.Context, list []jobs.Job) {
 // Ordered reports false: each purge removes the values of its own attributes, so purges do not wait for each other.
 func (attributePurgeHandler) Ordered() bool { return false }
 
-// Run removes the values from the profiles of each organization of the tree, from the progress of the job.
+// Run removes the values from the profiles of each organization of the scope of the job, from its progress.
 func (attributePurgeHandler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error {
 	logger := log.GetLogger()
 	task, err := purge.TaskOf(*job)
 	if err != nil {
 		return err
 	}
-	progress, err := purge.ProgressOf(*job)
-	if err != nil {
-		return err
-	}
-	orgs, err := purge.OrgsOf(ctx, task)
+	orgs, err := purge.OrgsOf(ctx, *job)
 	if err != nil {
 		return err
 	}
 	logger.Info(fmt.Sprintf("Attribute purge %s started: removing the values of %v from the profiles of %d "+
-		"organizations, from organization %q profile %q", task.JobID, task.AttributeNames, len(orgs),
-		progress.OrgID, progress.ProfileID))
+		"organizations, from the progress %q", task.JobID, task.AttributeNames, len(orgs), job.Progress))
 
-	run := &attributePurgeRun{task: task, progress: progress, save: save}
-	for i, orgID := range orgs {
-		if orgID < run.progress.OrgID {
-			continue
-		}
-		after := ""
-		if orgID == run.progress.OrgID {
-			after = run.progress.ProfileID
-		}
-		if err := run.purgeOrg(ctx, orgID, after); err != nil {
-			return err
-		}
-		if i+1 < len(orgs) {
-			run.progress = purge.Progress{OrgID: orgs[i+1]}
-			if err := run.saveProgress(); err != nil {
-				return err
-			}
-		}
+	run := &attributePurgeRun{job: job, task: task}
+	err = jobs.WalkOrgs(ctx, job, orgs, save,
+		func(ctx context.Context, orgID string, state purge.OrgState, saveState func(purge.OrgState) error) error {
+			return run.purgeOrg(ctx, orgID, state.ProfileID, saveState)
+		})
+	if err != nil {
+		return err
 	}
 	logger.Info(fmt.Sprintf("Attribute purge %s removed the values of %v from %d profiles", task.JobID,
 		run.task.AttributeNames, run.changed))
@@ -161,19 +145,15 @@ func (attributePurgeHandler) Run(ctx context.Context, job *jobs.Job, save jobs.S
 
 // attributePurgeRun is one run of a purge.
 type attributePurgeRun struct {
-	task     purge.Task
-	progress purge.Progress
-	save     jobs.SaveFunc
-	changed  int
+	// job is the job as last stored. Each save of the progress reads it again.
+	job     *jobs.Job
+	task    purge.Task
+	changed int
 }
 
-// saveProgress stores the progress, and takes up the attributes still to purge, which a cancel can have changed.
-func (r *attributePurgeRun) saveProgress() error {
-	stored, err := r.save(r.progress.Encode())
-	if err != nil {
-		return err
-	}
-	task, err := purge.TaskOf(*stored)
+// takeUpTask takes up the attributes still to purge, which a cancel can have changed since the last save.
+func (r *attributePurgeRun) takeUpTask() error {
+	task, err := purge.TaskOf(*r.job)
 	if err != nil {
 		return err
 	}
@@ -182,9 +162,19 @@ func (r *attributePurgeRun) saveProgress() error {
 }
 
 // purgeOrg removes the values from the profiles of one organization, after profile after.
-func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) error {
+func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string,
+	saveState func(purge.OrgState) error) error {
 	logger := log.GetLogger()
 	read := 0
+	if err := r.takeUpTask(); err != nil {
+		return err
+	}
+	saveProgress := func() error {
+		if err := saveState(purge.OrgState{ProfileID: after}); err != nil {
+			return err
+		}
+		return r.takeUpTask()
+	}
 	// The schema cache of this node can predate the delete, which may have run on another node. A cached schema
 	// that still has the attribute would make the purge skip the organization, so the organization that owned it
 	// and this one are read afresh.
@@ -212,7 +202,7 @@ func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) e
 			// A cancel took some or all of the attributes. The progress stays, so the batch is read again with the
 			// attributes left; the profiles already purged hold no value and are skipped. A job that is gone
 			// stops here.
-			if err := r.saveProgress(); err != nil {
+			if err := saveProgress(); err != nil {
 				return err
 			}
 			continue
@@ -224,8 +214,7 @@ func (r *attributePurgeRun) purgeOrg(ctx context.Context, orgID, after string) e
 			return nil
 		}
 		after = batch.ProfileIDs[len(batch.ProfileIDs)-1]
-		r.progress = purge.Progress{OrgID: orgID, ProfileID: after}
-		if err := r.saveProgress(); err != nil {
+		if err := saveProgress(); err != nil {
 			return err
 		}
 		read += len(batch.ProfileIDs)

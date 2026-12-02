@@ -38,6 +38,42 @@ Only the head of a lane can be claimed, and the claim locks the jobs of the lane
 
 ---
 
+## Payload and progress
+
+Each job stores its work as JSON in `payload`, in one shape for every job type:
+
+```json
+{
+  "action": "rebuild_blocking_keys",
+  "scope": {"child_orgs": {"mode": "all"}},
+  "resource": {"attribute_names": ["traits.email"]}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `action` | What the job does, as a verb and an object, unique across the job types |
+| `scope` | The organizations that the job changes, relative to `initiator_org_id`. `self` includes the initiator, and `child_orgs` has the shape of the sharing APIs: `mode` `all` reaches every organization below the initiator, and `selected` reaches the organizations in `orgs`, each by its `reach`, `org` or `subtree`. A job can name an organization at any depth. Without a scope, a job changes the initiator and every organization below it. |
+| `resource` | The data that the job changes, as its action defines. A job on all data of its scope has none. |
+
+| Action | Job type | Scope | Resource |
+|---|---|---|---|
+| `purge_attribute_values` | `attribute_purge` | The organization that deleted the attributes, and every organization below it | `attribute_scope`, `application_identifier` for application data, and `attribute_names` |
+| `reconcile_blocking_keys` | `blocking_index_reconcile` | A sub organization whose status changed, or the organizations below the organization that changed | None |
+| `rebuild_blocking_keys` | `blocking_index_reconcile` | The organizations below the organization that changed | `attribute_names`: the attributes whose keys can have changed shape |
+
+A batch changes the union of the scopes of its jobs.
+
+A job that walks organizations stores its `progress` as the organization that the run is in and the state of the job type there:
+
+```json
+{"org_id": "9b2e4c71-5d8a-4f3e-a6b0-2c7d1e8f4a95", "state": {"profile_id": "p-123"}}
+```
+
+The runner walks the organizations in the order of their IDs. A run that resumes skips the organizations before `org_id` and gives that one its `state`: for the attribute purge, the last profile it finished there; for the blocking index reconcile, the attributes it started to index there, which it indexes again. After each organization, it stores the next one with no state.
+
+---
+
 ## Failures and retries
 
 A run that fails records the error in `last_error` on its job, the head of its batch, and is tried again from its progress after a delay: 30 seconds after the first failure, doubling after each one, up to 30 minutes. The job, and its batch, stay `running` while they wait, so the retry has the same batch. After 10 failed attempts the job stops with `status = 'failed'` and keeps its error. The other jobs of its batch become `failed` too, and the next job of the lane starts a new batch.
@@ -59,8 +95,8 @@ The jobs are the rows of `background_jobs`:
 | `job_type` | What the job is |
 | `primary_org_id`, `initiator_org_id` | The tree the job covers, and the organization whose change made it |
 | `status` | `pending`; `running`, in a run or waiting for a retry; `failed`; or `done` |
-| `payload` | What the job does, as JSON its type defines |
-| `progress` | How far the run got, as JSON its type defines; only the head of a batch has it |
+| `payload` | What the job does: its action, scope and resource |
+| `progress` | How far the run got: the organization it is in and the state of its type there; only the head of a batch has it |
 | `attempts`, `last_error`, `not_before` | The failed runs, the last error, and when the job can run again |
 | `lease_owner`, `lease_until` | The node that holds the job, and until when; only the head of a batch has them |
 

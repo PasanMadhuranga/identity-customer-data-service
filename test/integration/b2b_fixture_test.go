@@ -31,6 +31,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	adminConfigModel "github.com/wso2/identity-customer-data-service/internal/admin_config/model"
@@ -151,11 +152,22 @@ func (f *b2bFixture) syncTree(t *testing.T) {
 	before := f.treeSyncStatus(t).FinishedAt
 	status, body := f.callPrimary(t, f.primaryToken, http.MethodPost, "/organizations/sync", "")
 	require.Equal(t, http.StatusAccepted, status, string(body))
-	require.Eventually(t, func() bool {
-		current := f.treeSyncStatus(t)
+	// The condition runs in its own goroutine and can still run after the wait ends, so it must not
+	// fail the test.
+	var last orgModel.TreeSyncStatus
+	var lastBody string
+	ended := assert.Eventually(t, func() bool {
+		code, body := f.callPrimary(t, f.primaryToken, http.MethodGet, "/organizations/sync-status", "")
+		lastBody = string(body)
+		var current orgModel.TreeSyncStatus
+		if code != http.StatusOK || json.Unmarshal(body, &current) != nil {
+			return false
+		}
+		last = current
 		return current.State == orgModel.TreeSyncSynced && current.FinishedAt != nil &&
 			(before == nil || current.FinishedAt.After(*before))
-	}, 10*time.Second, 20*time.Millisecond, "the tree sync did not end")
+	}, 10*time.Second, 20*time.Millisecond)
+	require.True(t, ended, "the tree sync did not end; last status: %+v; last body: %s", last, lastBody)
 }
 
 // treeSyncStatus returns the tree sync status of the primary organization.

@@ -21,6 +21,7 @@ package client
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 // emptyStringColumns names the columns the other datasources hold an empty
@@ -73,12 +74,26 @@ func normalizeOracleValue(value interface{}, declaredType, column string) interf
 		return numberFromValue(value)
 	}
 
-	switch value.(type) {
-	case []byte:
-		return textFromValue(value)
-	default:
+	// Only a date or timestamp column is read as a time. A text column keeps a value that looks like
+	// a timestamp, for example a time that a store writes in RFC 3339 form, as text.
+	if isOracleTimeType(declaredType) {
 		return timeFromValue(value)
 	}
+	switch typed := value.(type) {
+	case []byte:
+		return textFromValue(value)
+	case time.Time:
+		return typed.UTC()
+	default:
+		return value
+	}
+}
+
+// isOracleTimeType reports whether the driver's type name is a date or timestamp type: DATE,
+// TIMESTAMP, TIMESTAMPTZ and the TimeStamp*DTY and TimeStamp*LTZ forms.
+func isOracleTimeType(declaredType string) bool {
+	name := strings.ToUpper(strings.TrimSpace(declaredType))
+	return strings.Contains(name, "DATE") || strings.Contains(name, "TIMESTAMP")
 }
 
 // numberFromValue reads a number the driver returned as text: an int64 when it

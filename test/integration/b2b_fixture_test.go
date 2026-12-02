@@ -51,7 +51,7 @@ type b2bOrg struct {
 	Handle string
 }
 
-// b2bFixture is a primary organization R with this tree below it, synced into CDS, with CDS
+// b2bFixture is a primary organization R with this tree below it in the identity provider, with CDS
 // enabled for R. The router is the one the server builds, with organization management on.
 //
 //	R
@@ -76,8 +76,9 @@ type b2bFixture struct {
 	primaryToken string
 }
 
-// setUpB2BFixture builds a b2bFixture. Everything it changes is put back when the test ends.
-func setUpB2BFixture(t *testing.T) *b2bFixture {
+// setUpUnsyncedB2BFixture builds a b2bFixture whose tree is not synced into CDS yet: CDS knows only
+// the primary organization. Everything it changes is put back when the test ends.
+func setUpUnsyncedB2BFixture(t *testing.T) *b2bFixture {
 	t.Helper()
 	ctx := context.Background()
 
@@ -130,11 +131,38 @@ func setUpB2BFixture(t *testing.T) *b2bFixture {
 	}, f.primary.ID))
 	status, body := f.callPrimary(t, f.primaryToken, http.MethodPatch, "/config", `{"cds_enabled":true}`)
 	require.Equal(t, http.StatusOK, status, string(body))
-
-	status, body = f.callPrimary(t, f.primaryToken, http.MethodPost, "/organizations/sync", "")
-	require.Equal(t, http.StatusAccepted, status, string(body))
-	f.waitForTreeSync(t, orgModel.TreeSyncSynced)
 	return f
+}
+
+// setUpB2BFixture builds a b2bFixture and syncs the tree into CDS.
+func setUpB2BFixture(t *testing.T) *b2bFixture {
+	t.Helper()
+	f := setUpUnsyncedB2BFixture(t)
+	f.syncTree(t)
+	return f
+}
+
+// syncTree starts a tree sync and waits until it ends.
+func (f *b2bFixture) syncTree(t *testing.T) {
+	t.Helper()
+	before := f.treeSyncStatus(t).FinishedAt
+	status, body := f.callPrimary(t, f.primaryToken, http.MethodPost, "/organizations/sync", "")
+	require.Equal(t, http.StatusAccepted, status, string(body))
+	require.Eventually(t, func() bool {
+		current := f.treeSyncStatus(t)
+		return current.State == orgModel.TreeSyncSynced && current.FinishedAt != nil &&
+			(before == nil || current.FinishedAt.After(*before))
+	}, 10*time.Second, 20*time.Millisecond, "the tree sync did not end")
+}
+
+// treeSyncStatus returns the tree sync status of the primary organization.
+func (f *b2bFixture) treeSyncStatus(t *testing.T) orgModel.TreeSyncStatus {
+	t.Helper()
+	status, body := f.callPrimary(t, f.primaryToken, http.MethodGet, "/organizations/sync-status", "")
+	require.Equal(t, http.StatusOK, status, string(body))
+	var syncStatus orgModel.TreeSyncStatus
+	require.NoError(t, json.Unmarshal(body, &syncStatus))
+	return syncStatus
 }
 
 // token returns a JWT with every scope of the shipped configuration and the claims.
@@ -184,8 +212,16 @@ func (f *b2bFixture) sendEvent(t *testing.T, event, orgID string) (int, []byte) 
 	t.Helper()
 	body, err := json.Marshal(orgModel.SyncEvent{Event: event, OrgID: orgID})
 	require.NoError(t, err)
-	return f.send(t, fmt.Sprintf("/t/%s%s/v1/organizations/event-sync", f.primary.Handle, constants.APIBasePath),
-		basicAuth(orgScopeAdminUser, orgScopeAdminPassword), http.MethodPost, string(body))
+	return f.sendEventBody(t, "/t/"+f.primary.Handle, basicAuth(orgScopeAdminUser, orgScopeAdminPassword),
+		string(body))
+}
+
+// sendEventBody posts the body to the event sync endpoint below orgPath, for example /t/{handle} or
+// /t/{handle}/o/{org_id}, with the authorization header.
+func (f *b2bFixture) sendEventBody(t *testing.T, orgPath, authorization, body string) (int, []byte) {
+	t.Helper()
+	return f.send(t, orgPath+constants.APIBasePath+"/v1/organizations/event-sync", authorization,
+		http.MethodPost, body)
 }
 
 func (f *b2bFixture) send(t *testing.T, target, authorization, method, body string) (int, []byte) {
@@ -225,6 +261,11 @@ func (f *b2bFixture) grantAccess(t *testing.T, childOrgs string) string {
 	require.NoError(t, json.Unmarshal(body, &policy))
 	require.NotEmpty(t, policy.ID)
 	return policy.ID
+}
+
+// idpOrg returns the organization as the identity provider reports it.
+func idpOrg(org b2bOrg, name, parentID, status string) idp.Organization {
+	return idp.Organization{ID: org.ID, Handle: org.Handle, Name: name, ParentID: parentID, Status: status}
 }
 
 // selected returns a child_orgs value of the selected mode with one organization and its reach.

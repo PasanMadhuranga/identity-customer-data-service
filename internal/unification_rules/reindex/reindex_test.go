@@ -23,11 +23,14 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
+	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -41,6 +44,8 @@ const (
 	email = "traits.email"
 	phone = "traits.phone"
 	name  = "traits.name"
+
+	primaryOrg = "primary"
 )
 
 func rule(property, attributeType, method string) model.UnificationRule {
@@ -82,7 +87,7 @@ func TestDiff(t *testing.T) {
 		name                 string
 		indexed              []string
 		desired              []model.UnificationRule
-		rebuild              map[string]int
+		rebuild              map[string]bool
 		remove, rebuilt, add []string
 	}{
 		{name: "no change", indexed: []string{email}, desired: []model.UnificationRule{exactEmail()}},
@@ -90,13 +95,14 @@ func TestDiff(t *testing.T) {
 		{name: "rule stops to run", indexed: []string{email, phone}, desired: []model.UnificationRule{exactPhone()},
 			remove: []string{email}},
 		{name: "rule changed", indexed: []string{email}, desired: []model.UnificationRule{fuzzyEmail()},
-			rebuild: map[string]int{email: 1}, rebuilt: []string{email}},
+			rebuild: map[string]bool{email: true}, rebuilt: []string{email}},
 		{name: "changed rule with no keys is added", desired: []model.UnificationRule{exactEmail()},
-			rebuild: map[string]int{email: 1}, add: []string{email}},
+			rebuild: map[string]bool{email: true}, add: []string{email}},
 		{name: "changed rule that stopped to run is removed", indexed: []string{email},
-			rebuild: map[string]int{email: 1}, remove: []string{email}},
+			rebuild: map[string]bool{email: true}, remove: []string{email}},
 		{name: "mixed", indexed: []string{email, phone}, desired: []model.UnificationRule{fuzzyEmail(), nameRule},
-			rebuild: map[string]int{email: 2}, remove: []string{phone}, rebuilt: []string{email}, add: []string{name}},
+			rebuild: map[string]bool{email: true}, remove: []string{phone}, rebuilt: []string{email},
+			add: []string{name}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -118,30 +124,29 @@ func TestDiff(t *testing.T) {
 	}
 }
 
-func TestThePayloadKeepsWhatIsAskedUntilARunCoversIt(t *testing.T) {
-	tree := change{OrgID: "primary"}
-	first := jobs.Job{Payload: mergePayload(nil, tree, email), Generation: 1}
-	if got := payloadOf(first); got.Tree != 1 || !reflect.DeepEqual(got.Rebuild, map[string]int{email: 1}) {
-		t.Fatalf("first request: got %+v", got)
+func TestABatchRebuildsTheUnionOfTheAttributesOfItsJobs(t *testing.T) {
+	job := func(action string, scope scope.Scope, res *Resource) jobs.Job {
+		payload, err := newPayload(action, scope, res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobs.Job{JobID: action, InitiatorOrgID: primaryOrg, PrimaryOrgID: primaryOrg, Payload: payload}
 	}
-	// A status change of a sub organization merges in and keeps what is asked.
-	second := jobs.Job{Payload: mergePayload(&first, change{OrgID: "sub-a", SubOrgOnly: true}, ""),
-		Generation: 2}
-	// A rule change during a run that started at generation 2.
-	third := jobs.Job{Payload: mergePayload(&second, tree, phone), Generation: 3}
-	want := Payload{Tree: 3, Orgs: map[string]int{"sub-a": 2}, Rebuild: map[string]int{email: 1, phone: 3}}
-	if got := payloadOf(third); !reflect.DeepEqual(got, want) {
-		t.Fatalf("merged requests: got %+v, want %+v", got, want)
+	got := rebuildOf([]jobs.Job{
+		job(ActionRebuild, scope.Below, &Resource{AttributeNames: []string{email}}),
+		job(ActionReconcile, scope.Self, nil),
+		job(ActionRebuild, scope.Below, &Resource{AttributeNames: []string{phone, email}}),
+	})
+	if want := map[string]bool{email: true, phone: true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
-	// The run that started at generation 2 did sub-a and email, but not the later change of the whole tree.
-	want = Payload{Tree: 3, Rebuild: map[string]int{phone: 3}}
-	if got := payloadOf(jobs.Job{Payload: dropDone(third, 2)}); !reflect.DeepEqual(got, want) {
-		t.Fatalf("after the run: got %+v, want %+v", got, want)
+	if got := rebuildOf([]jobs.Job{job(ActionReconcile, scope.Below, nil)}); len(got) != 0 {
+		t.Fatalf("a reconcile rebuilds nothing: got %v", got)
 	}
 }
 
 // fakeTree replaces the hooks of the package with an organization tree, rules, blocking keys, and
-// one background job in memory.
+// the background jobs of the tree in memory.
 type fakeTree struct {
 	mu       sync.Mutex
 	orgs     []orgModel.Organization
@@ -150,7 +155,9 @@ type fakeTree struct {
 	failFill map[string]bool            // org|attribute whose backfill fails
 	calls    []string
 
-	job        *jobs.Job
+	pending    []jobs.Job // recorded, in seq order
+	batch      []jobs.Job // the batch that runs, head first
+	runs       int
 	onSave     func()
 	enqueueErr error
 	available  bool
@@ -171,14 +178,14 @@ func newFakeTree(t *testing.T) *fakeTree {
 		failFill:  map[string]bool{},
 		available: true,
 	}
-	savedRunJob, savedAfterDelay, savedAvailable, savedEnqueue, savedWake, savedUpdate := runJob, afterDelay,
-		jobsAvailable, enqueue, wake, updatePayload
-	savedOrgByID, savedTreeOrgs, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
-		treeOrgs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
+	savedRunJob, savedAfterDelay, savedAvailable, savedEnqueue, savedWake := runJob, afterDelay,
+		jobsAvailable, enqueue, wake
+	savedOrgByID, savedOrgsInScopes, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
+		orgsInScopes, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
 	t.Cleanup(func() {
-		runJob, afterDelay, jobsAvailable, enqueue, wake, updatePayload = savedRunJob, savedAfterDelay,
-			savedAvailable, savedEnqueue, savedWake, savedUpdate
-		orgByID, treeOrgs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedTreeOrgs,
+		runJob, afterDelay, jobsAvailable, enqueue, wake = savedRunJob, savedAfterDelay,
+			savedAvailable, savedEnqueue, savedWake
+		orgByID, orgsInScopes, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedOrgsInScopes,
 			savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove
 	})
 
@@ -189,23 +196,15 @@ func newFakeTree(t *testing.T) *fakeTree {
 	afterDelay = func(time.Duration, func()) {}
 	jobsAvailable = func(context.Context) bool { return f.available }
 	wake = func() {}
-	enqueue = func(_ context.Context, jobType, jobKey, orgID, primaryOrgID string,
-		payloadOf func(*jobs.Job) string) (jobs.Job, error) {
+	enqueue = func(_ context.Context, jobType, initiatorOrgID, primaryOrgID, payload string) (jobs.Job, error) {
 		if f.enqueueErr != nil {
 			return jobs.Job{}, f.enqueueErr
 		}
-		if f.job == nil {
-			f.job = &jobs.Job{JobID: "job", JobType: jobType, JobKey: jobKey, OrgID: orgID,
-				PrimaryOrgID: primaryOrgID, Payload: payloadOf(nil), Generation: 1}
-			return *f.job, nil
-		}
-		f.job.Payload = payloadOf(f.job)
-		f.job.Generation++
-		return *f.job, nil
-	}
-	updatePayload = func(_ context.Context, _ jobs.Job, update func(jobs.Job) string) error {
-		f.job.Payload = update(*f.job)
-		return nil
+		seq := len(f.pending) + len(f.batch) + f.runs + 1
+		job := jobs.Job{JobSeq: seq, JobID: "job-" + strconv.Itoa(seq), JobType: jobType,
+			InitiatorOrgID: initiatorOrgID, PrimaryOrgID: primaryOrgID, Status: jobs.StatusPending, Payload: payload}
+		f.pending = append(f.pending, job)
+		return job, nil
 	}
 	orgByID = func(_ context.Context, id string) (*orgModel.Organization, error) {
 		for _, o := range f.orgs {
@@ -216,7 +215,10 @@ func newFakeTree(t *testing.T) *fakeTree {
 		}
 		return nil, nil
 	}
-	treeOrgs = func(_ context.Context, _ string) ([]orgModel.Organization, error) { return f.orgs, nil }
+	orgsInScopes = func(_ context.Context, primaryID string, requests []scope.Request) ([]orgModel.Organization,
+		error) {
+		return orgService.ResolveScopes(f.orgs, primaryID, requests), nil
+	}
 	rulesOf = func(_ context.Context, orgID string) ([]model.UnificationRule, error) { return f.rules[orgID], nil }
 	ruleOf = func(_ context.Context, ruleID, orgID string) (*model.UnificationRule, error) {
 		for _, r := range f.rules[orgID] {
@@ -256,31 +258,31 @@ func newFakeTree(t *testing.T) *fakeTree {
 	return f
 }
 
-// runJob runs the job as the job runner does: until it is done, or a run fails. A request that
-// merged during a run makes it run again from the beginning.
+// runJob runs the jobs of the tree as the job runner does, until none is left or a run fails: a
+// batch of the jobs that wait, then a batch of those recorded during the run. A failed batch stays,
+// and the next call resumes it from its progress.
 func (f *fakeTree) runJob(t *testing.T) error {
 	t.Helper()
-	for f.job != nil {
-		if f.job.RunGeneration == 0 {
-			f.job.RunGeneration = f.job.Generation
+	for len(f.batch) > 0 || len(f.pending) > 0 {
+		if len(f.batch) == 0 {
+			f.batch, f.pending = f.pending, nil
 		}
-		claimed := *f.job
+		f.runs++
+		head := f.batch[0]
+		head.Batch = f.batch
 		save := func(progress string) (*jobs.Job, error) {
-			f.job.Progress = progress
+			f.batch[0].Progress = progress
 			if f.onSave != nil {
 				f.onSave()
 			}
-			stored := *f.job
+			stored := f.batch[0]
+			stored.Batch = f.batch
 			return &stored, nil
 		}
-		if err := (handler{}).Run(context.Background(), &claimed, save); err != nil {
+		if err := (handler{}).Run(context.Background(), &head, save); err != nil {
 			return err
 		}
-		if f.job.Generation > f.job.RunGeneration {
-			f.job.Progress, f.job.RunGeneration = "", 0
-			continue
-		}
-		f.job = nil
+		f.batch = nil
 	}
 	return nil
 }
@@ -361,8 +363,8 @@ func TestReconcileFollowsTheRulesThatRun(t *testing.T) {
 	f.rules["primary"], f.rules["sub-a"] = nil, nil
 	f.reconcile(t, change{OrgID: "primary", RuleID: fuzzyEmail().RuleID, Property: email})
 	assertCalls(t, f, "remove sub-a traits.email")
-	if f.job != nil {
-		t.Errorf("the job is left after the run: %+v", f.job)
+	if len(f.pending)+len(f.batch) > 0 {
+		t.Errorf("jobs are left after the run: %+v %+v", f.pending, f.batch)
 	}
 }
 
@@ -424,8 +426,8 @@ func TestAFailedRunResumesAtTheOrganizationThatFailed(t *testing.T) {
 	}
 	assertCalls(t, f, "remove sub-a traits.email", "index sub-a traits.email deterministic",
 		"remove sub-b traits.email", "index sub-b traits.email deterministic")
-	if f.job == nil || f.job.Progress != `{"org_id":"sub-b","redo":["traits.email"]}` {
-		t.Fatalf("the job after the failure: %+v", f.job)
+	if len(f.batch) == 0 || f.batch[0].Progress != `{"org_id":"sub-b","state":{"redo":["traits.email"]}}` {
+		t.Fatalf("the batch after the failure: %+v", f.batch)
 	}
 
 	// The retry starts at sub-b, and sub-a is not rebuilt again.
@@ -471,12 +473,12 @@ func TestAStatusChangeReconcilesOnlyItsSubOrganization(t *testing.T) {
 
 	// Both sub organizations stop being active, but only sub-b reports it, so only sub-b is checked.
 	f.orgs[1].Status, f.orgs[2].Status = orgModel.StatusDisabled, orgModel.StatusDisabled
-	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: scope.Self})
 	assertCalls(t, f, "remove sub-b traits.email")
 
 	// sub-b is active again: its existing profiles are indexed.
 	f.orgs[2].Status = orgModel.StatusActive
-	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: scope.Self})
 	assertCalls(t, f, "index sub-b traits.email deterministic")
 }
 
@@ -484,19 +486,23 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 	f := newFakeTree(t)
 	f.addSubOrg("sub-a")
 	f.rules["primary"] = []model.UnificationRule{exactEmail(), exactPhone()}
-	payload := func() Payload {
+	recorded := func() (string, string) {
 		t.Helper()
-		if f.job == nil {
-			t.Fatal("no job is recorded")
+		if len(f.pending) != 1 {
+			t.Fatalf("recorded jobs: %+v", f.pending)
 		}
-		p := payloadOf(*f.job)
-		f.job = nil
-		return p
+		job := f.pending[0]
+		f.pending = nil
+		if job.PrimaryOrgID != f.orgs[0].OrgID {
+			t.Errorf("the job is for the tree of %s", job.PrimaryOrgID)
+		}
+		return job.InitiatorOrgID, job.Payload
 	}
 
 	onSubOrgStatusChange("sub-a")
-	if got := payload(); got.Tree != 0 || !reflect.DeepEqual(got.Orgs, map[string]int{"sub-a": 1}) {
-		t.Errorf("status change: got %+v", got)
+	if initiator, got := recorded(); initiator != "sub-a" ||
+		got != `{"action":"reconcile_blocking_keys","scope":{"self":true}}` {
+		t.Errorf("status change: got %s %+v", initiator, got)
 	}
 	for name, report := range map[string]func(){
 		"access": func() { onOrgAccessChange("primary") },
@@ -504,32 +510,134 @@ func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
 		"policy of an attribute": func() {
 			onPolicyChange("primary", "SCHEMA_ATTRIBUTE", "attr-1")
 		},
-		"rule change that keeps the shape": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactEmail().RuleID,
-				PropertyName: email})
-		},
 	} {
 		report()
-		if got := payload(); got.Tree != 1 || len(got.Orgs) != 0 || len(got.Rebuild) != 0 {
-			t.Errorf("%s: got %+v, want the whole tree", name, got)
+		if initiator, got := recorded(); initiator != primaryOrg ||
+			got != `{"action":"reconcile_blocking_keys","scope":{"child_orgs":{"mode":"all"}}}` {
+			t.Errorf("%s: got %s %+v, want the whole tree", name, initiator, got)
 		}
 	}
-	for name, report := range map[string]func(){
-		"policy of a rule": func() { onPolicyChange("primary", model.SharingResourceType, exactPhone().RuleID) },
-		"shape change": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactPhone().RuleID,
-				PropertyName: phone, KeyShapeChanged: true})
-		},
-		"rule delete": func() {
-			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: "gone", PropertyName: phone,
-				Deleted: true})
-		},
+	onPolicyChange("primary", model.SharingResourceType, exactPhone().RuleID)
+	if _, got := recorded(); got != `{"action":"rebuild_blocking_keys","scope":{"child_orgs":{"mode":"all"}},`+
+		`"resource":{"attribute_names":["traits.phone"]}}` {
+		t.Errorf("policy of a rule: got %+v, want the organizations below and a rebuild of %s", got, phone)
+	}
+
+	// A change of a rule reaches its own organization, and the organizations below it when the
+	// rule is shared.
+	const (
+		self    = `"scope":{"self":true}`
+		subtree = `"scope":{"self":true,"child_orgs":{"mode":"all"}}`
+		rebuild = `,"resource":{"attribute_names":["traits.phone"]}`
+	)
+	for name, tc := range map[string]struct {
+		change urService.RuleChange
+		want   string
+	}{
+		"a rule is added": {urService.RuleChange{RuleID: "r", PropertyName: phone},
+			`{"action":"reconcile_blocking_keys",` + self + `}`},
+		"a rule changes, and keeps its shape": {urService.RuleChange{RuleID: "r", PropertyName: phone},
+			`{"action":"reconcile_blocking_keys",` + self + `}`},
+		"the shape of a rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone,
+			KeyShapeChanged: true}, `{"action":"rebuild_blocking_keys",` + self + rebuild + `}`},
+		"a rule is deleted": {urService.RuleChange{RuleID: "r", PropertyName: phone, Deleted: true},
+			`{"action":"rebuild_blocking_keys",` + self + rebuild + `}`},
+		"a shared rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone, Shared: true},
+			`{"action":"reconcile_blocking_keys",` + subtree + `}`},
+		"the shape of a shared rule changes": {urService.RuleChange{RuleID: "r", PropertyName: phone,
+			KeyShapeChanged: true, Shared: true}, `{"action":"rebuild_blocking_keys",` + subtree + rebuild + `}`},
+		"a shared rule is deleted": {urService.RuleChange{RuleID: "r", PropertyName: phone, Deleted: true,
+			Shared: true}, `{"action":"rebuild_blocking_keys",` + subtree + rebuild + `}`},
 	} {
-		report()
-		if got := payload(); got.Tree != 1 || !reflect.DeepEqual(got.Rebuild, map[string]int{phone: 1}) {
-			t.Errorf("%s: got %+v, want the whole tree and a rebuild of %s", name, got, phone)
+		tc.change.OrgID = primaryOrg
+		onRuleChange(tc.change)
+		if initiator, got := recorded(); initiator != primaryOrg || got != tc.want {
+			t.Errorf("%s: got %s %s, want %s", name, initiator, got, tc.want)
 		}
 	}
+}
+
+func TestARuleChangeReconcilesTheIndexOfItsOwnOrganization(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.setKeys("sub-a", email)
+	ruleChange := func(c urService.RuleChange) {
+		t.Helper()
+		c.OrgID, c.RuleID, c.PropertyName = primaryOrg, exactEmail().RuleID, email
+		onRuleChange(c)
+		if err := f.runJob(t); err != nil {
+			t.Fatalf("the job failed: %v", err)
+		}
+	}
+
+	// A rule that is added, or switched on, indexes the existing profiles of the organization.
+	f.rules[primaryOrg] = []model.UnificationRule{exactEmail()}
+	ruleChange(urService.RuleChange{})
+	assertCalls(t, f, "index primary traits.email deterministic")
+
+	// A rule that keeps its shape changes nothing more. A rule that is not shared leaves the
+	// sub organizations alone.
+	ruleChange(urService.RuleChange{})
+	assertCalls(t, f)
+
+	// A change of the method indexes the rule again.
+	withFuzzy(t, true)
+	f.rules[primaryOrg] = []model.UnificationRule{fuzzyEmail()}
+	ruleChange(urService.RuleChange{KeyShapeChanged: true})
+	assertCalls(t, f, "remove primary traits.email", "index primary traits.email fuzzy")
+
+	// A shared rule also reconciles the sub organizations it reaches.
+	f.rules["sub-a"] = []model.UnificationRule{fuzzyEmail()}
+	ruleChange(urService.RuleChange{KeyShapeChanged: true, Shared: true})
+	assertCalls(t, f, "remove primary traits.email", "index primary traits.email fuzzy",
+		"remove sub-a traits.email", "index sub-a traits.email fuzzy")
+
+	// A rule that is switched off, or deleted, loses its index.
+	f.rules[primaryOrg], f.rules["sub-a"] = nil, nil
+	ruleChange(urService.RuleChange{Deleted: true, Shared: true})
+	assertCalls(t, f, "remove primary traits.email", "remove sub-a traits.email")
+}
+
+func TestARuleChangeOfAnOrganizationWithoutSubOrganizationsIsItsOwnTree(t *testing.T) {
+	f := newFakeTree(t)
+	const solo = "solo"
+	f.rules[solo] = []model.UnificationRule{exactEmail()}
+
+	onRuleChange(urService.RuleChange{OrgID: solo, RuleID: exactEmail().RuleID, PropertyName: email})
+	if len(f.pending) != 1 || f.pending[0].PrimaryOrgID != solo || f.pending[0].InitiatorOrgID != solo {
+		t.Fatalf("the jobs after the change: %+v", f.pending)
+	}
+	if err := f.runJob(t); err != nil {
+		t.Fatalf("the job failed: %v", err)
+	}
+	assertCalls(t, f, "index solo traits.email deterministic")
+
+	// Another change of an organization that is not stored records nothing.
+	onSchemaChange("unknown")
+	onSubOrgStatusChange("unknown")
+	if len(f.pending) != 0 {
+		t.Fatalf("jobs for an organization that is not stored: %+v", f.pending)
+	}
+}
+
+func TestWithoutTheJobTableARuleChangeIsReconciledInTheBackground(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.rules[primaryOrg] = []model.UnificationRule{exactEmail()}
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.available = false
+
+	onRuleChange(urService.RuleChange{OrgID: primaryOrg, RuleID: exactEmail().RuleID, PropertyName: email,
+		Shared: true})
+	if len(f.pending) != 0 {
+		t.Fatalf("a job is recorded without the table: %+v", f.pending)
+	}
+	assertCalls(t, f, "index primary traits.email deterministic", "index sub-a traits.email deterministic")
+
+	// Other changes need the table, as before.
+	onSchemaChange(primaryOrg)
+	assertCalls(t, f)
 }
 
 func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {
@@ -537,9 +645,36 @@ func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {
 	f.addSubOrg("sub-a")
 	runJob = func(string, func(context.Context)) bool { return false }
 	submit(change{OrgID: "sub-a"})
-	if f.job == nil || f.job.JobKey != "primary" {
-		t.Fatalf("the job after the request: %+v", f.job)
+	if len(f.pending) != 1 || f.pending[0].PrimaryOrgID != "primary" || f.pending[0].InitiatorOrgID != "sub-a" {
+		t.Fatalf("the jobs after the request: %+v", f.pending)
 	}
+}
+
+func TestChangesThatWaitRunAsOneBatch(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.addSubOrg("sub-b")
+	f.rules["primary"] = []model.UnificationRule{exactEmail(), exactPhone()}
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail(), exactPhone()}
+	f.rules["sub-b"] = []model.UnificationRule{exactEmail(), exactPhone()}
+	f.setKeys("sub-a", email, phone)
+	f.setKeys("sub-b", email, phone)
+
+	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
+	submit(change{OrgID: "sub-a", Scope: scope.Self})
+	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
+	submit(change{OrgID: "primary", RuleID: exactPhone().RuleID})
+	if err := f.runJob(t); err != nil {
+		t.Fatalf("the run failed: %v", err)
+	}
+	if f.runs != 1 {
+		t.Errorf("runs: got %d, want 1", f.runs)
+	}
+	assertCalls(t, f,
+		"remove sub-a traits.email", "index sub-a traits.email deterministic",
+		"remove sub-a traits.phone", "index sub-a traits.phone deterministic",
+		"remove sub-b traits.email", "index sub-b traits.email deterministic",
+		"remove sub-b traits.phone", "index sub-b traits.phone deterministic")
 }
 
 func TestARuleChangeDuringARunRebuildsInEveryOrganization(t *testing.T) {
@@ -558,14 +693,16 @@ func TestARuleChangeDuringARunRebuildsInEveryOrganization(t *testing.T) {
 	}
 	f.reconcile(t, change{OrgID: "primary", RuleID: exactEmail().RuleID})
 
-	// The first run rebuilds email in both, and phone in sub-b, which it reached after the change.
-	// The run again for the change rebuilds phone in both, and not email.
+	// The first run rebuilds email in both. The change during the run waits for the next batch,
+	// which rebuilds phone in both, and not email.
 	assertCalls(t, f,
 		"remove sub-a traits.email", "index sub-a traits.email deterministic",
 		"remove sub-b traits.email", "index sub-b traits.email deterministic",
-		"remove sub-b traits.phone", "index sub-b traits.phone deterministic",
 		"remove sub-a traits.phone", "index sub-a traits.phone deterministic",
 		"remove sub-b traits.phone", "index sub-b traits.phone deterministic")
+	if f.runs != 2 {
+		t.Errorf("runs: got %d, want 2", f.runs)
+	}
 }
 
 func TestARequestIsRecordedOnlyWhenTheJobTableExists(t *testing.T) {
@@ -573,8 +710,8 @@ func TestARequestIsRecordedOnlyWhenTheJobTableExists(t *testing.T) {
 	f.addSubOrg("sub-a")
 	f.available = false
 	submit(change{OrgID: "sub-a"})
-	if f.job != nil {
-		t.Fatalf("a job is recorded without the table: %+v", f.job)
+	if len(f.pending) != 0 {
+		t.Fatalf("a job is recorded without the table: %+v", f.pending)
 	}
 }
 
@@ -593,7 +730,7 @@ func TestARequestThatCannotBeRecordedIsTriedAgainABoundedNumberOfTimes(t *testin
 		t.Fatalf("retry delays: got %v, want %v", delays, want)
 	}
 
-	// The next attempt that succeeds records the job for the primary organization.
+	// The next attempt that succeeds records the job for the tree.
 	attempts := 0
 	afterDelay = func(_ time.Duration, fn func()) {
 		attempts++
@@ -601,7 +738,7 @@ func TestARequestThatCannotBeRecordedIsTriedAgainABoundedNumberOfTimes(t *testin
 		fn()
 	}
 	submit(change{OrgID: "sub-a"})
-	if attempts != 1 || f.job == nil || f.job.JobKey != "primary" {
-		t.Fatalf("after %d retries, the job is %+v", attempts, f.job)
+	if attempts != 1 || len(f.pending) != 1 || f.pending[0].PrimaryOrgID != "primary" {
+		t.Fatalf("after %d retries, the jobs are %+v", attempts, f.pending)
 	}
 }

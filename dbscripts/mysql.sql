@@ -280,27 +280,27 @@ CREATE TABLE IF NOT EXISTS rejection_pairs
     INDEX idx_rejection_pairs_org_id_p2 (org_id, profile_id_2)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- Durable background jobs, such as the purge of the values of deleted schema attributes. One runner on every
--- node claims them under a lease, stores their progress, and retries them after a failure.
+-- Durable background jobs, such as the purge of the values of deleted schema attributes. Each request is one row,
+-- in the order of job_seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree,
+-- from the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them
+-- after a failure.
 CREATE TABLE IF NOT EXISTS background_jobs
 (
-    job_id          VARCHAR(36) NOT NULL PRIMARY KEY,
-    job_type        VARCHAR(64) NOT NULL,
-    job_key         VARCHAR(512) NOT NULL,
-    org_id          VARCHAR(255) NOT NULL,
-    primary_org_id  VARCHAR(255) NOT NULL,
-    status          VARCHAR(16) NOT NULL DEFAULT 'pending',
-    payload         TEXT,
-    progress        TEXT,
-    generation      INT NOT NULL DEFAULT 1,
-    run_generation  INT,
-    attempts        INT NOT NULL DEFAULT 0,
-    last_error      VARCHAR(1024),
-    not_before      DATETIME(6) NOT NULL,
-    lease_owner     VARCHAR(255),
-    lease_until     DATETIME(6),
-    created_at      DATETIME(6) NOT NULL,
-    updated_at      DATETIME(6) NOT NULL,
-    CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key),
-    INDEX idx_background_jobs_tree (primary_org_id, job_type)
+    job_id           VARCHAR(36) NOT NULL,
+    job_type         VARCHAR(64) NOT NULL,
+    job_seq          INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    primary_org_id   VARCHAR(255) NOT NULL,
+    initiator_org_id VARCHAR(255) NOT NULL,
+    status           VARCHAR(16) NOT NULL DEFAULT 'pending',
+    payload          TEXT,
+    progress         TEXT,
+    attempts         INT NOT NULL DEFAULT 0,
+    last_error       VARCHAR(1024),
+    not_before       DATETIME(6) NOT NULL,
+    lease_owner      VARCHAR(255),
+    lease_until      DATETIME(6),
+    created_at       DATETIME(6) NOT NULL,
+    updated_at       DATETIME(6) NOT NULL,
+    CONSTRAINT uq_background_jobs_id UNIQUE (job_id),
+    INDEX idx_background_jobs_lane (job_type, primary_org_id, status, job_seq)
 );

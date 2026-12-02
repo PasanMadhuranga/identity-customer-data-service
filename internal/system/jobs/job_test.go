@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -67,26 +68,26 @@ func isDone(t *testing.T, jobID string) bool {
 	return job != nil && job.Status == StatusDone
 }
 
-func TestARequestWithTheSameKeyMergesIntoTheJob(t *testing.T) {
+func TestEachRequestIsAJobInSeqOrder(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
 
-	first, err := Enqueue(ctx, testType, "tree-1", "org-a", "org-a", `{"n":1}`)
+	first, err := Enqueue(ctx, testType, "org-a", "org-a", `{"n":1}`)
 	require.NoError(t, err)
-	second, err := Enqueue(ctx, testType, "tree-1", "org-a", "org-a", `{"n":2}`)
-	require.NoError(t, err)
-	other, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{"n":3}`)
+	second, err := Enqueue(ctx, testType, "sub-b", "org-a", `{"n":1}`)
 	require.NoError(t, err)
 
-	assert.Equal(t, first.JobID, second.JobID)
-	job := stored(t, first.JobID)
-	assert.Equal(t, 2, job.Generation)
-	assert.Equal(t, `{"n":2}`, job.Payload)
-	assert.NotEqual(t, first.JobID, other.JobID, "an empty key never merges")
-	assert.Equal(t, other.JobID, stored(t, other.JobID).JobKey)
+	all, err := All(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 2, "the same request twice makes two jobs")
+	assert.Equal(t, []string{first.JobID, second.JobID}, []string{all[0].JobID, all[1].JobID})
+	assert.Less(t, all[0].JobSeq, all[1].JobSeq)
+	assert.Equal(t, "sub-b", all[1].InitiatorOrgID)
+	assert.Equal(t, "org-a", all[1].PrimaryOrgID)
+	assert.Equal(t, StatusPending, all[1].Status)
 }
 
-func TestRequestsWithTheSameKeyAtOnceMakeOneJob(t *testing.T) {
+func TestRequestsAtOnceEachMakeAJob(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
 	var requests sync.WaitGroup
@@ -94,7 +95,7 @@ func TestRequestsWithTheSameKeyAtOnceMakeOneJob(t *testing.T) {
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
-			_, err := Enqueue(ctx, testType, "tree-1", "org-a", "org-a", `{}`)
+			_, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 			assert.NoError(t, err)
 		}()
 	}
@@ -102,21 +103,26 @@ func TestRequestsWithTheSameKeyAtOnceMakeOneJob(t *testing.T) {
 
 	all, err := All(ctx)
 	require.NoError(t, err)
-	require.Len(t, all, 1)
-	assert.Equal(t, 8, all[0].Generation)
+	require.Len(t, all, 8)
+	seqs := map[int]bool{}
+	for _, job := range all {
+		seqs[job.JobSeq] = true
+	}
+	assert.Len(t, seqs, 8, "each job has its own seq")
 }
 
 func TestALeasedJobIsTakenOnlyOnceItsLeaseEnds(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
-	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 
-	first, err := Claim(ctx, job.JobID, "node-1", now, time.Minute)
+	first, err := Claim(ctx, job, false, "node-1", now, time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, first)
-	second, err := Claim(ctx, job.JobID, "node-2", now.Add(30*time.Second), time.Minute)
+	assert.Equal(t, StatusRunning, stored(t, job.JobID).Status)
+	second, err := Claim(ctx, job, false, "node-2", now.Add(30*time.Second), time.Minute)
 	require.NoError(t, err)
 	assert.Nil(t, second, "node-1 holds the lease")
 
@@ -124,7 +130,7 @@ func TestALeasedJobIsTakenOnlyOnceItsLeaseEnds(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, saved)
 
-	taken, err := Claim(ctx, job.JobID, "node-2", now.Add(2*time.Minute), time.Minute)
+	taken, err := Claim(ctx, job, false, "node-2", now.Add(2*time.Minute), time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, taken, "the lease of node-1 ended")
 	assert.Equal(t, `{"at":5}`, taken.Progress, "node-2 resumes from the progress")
@@ -132,48 +138,139 @@ func TestALeasedJobIsTakenOnlyOnceItsLeaseEnds(t *testing.T) {
 	_, err = SaveProgress(ctx, *first, `{"at":6}`, now.Add(2*time.Minute), time.Minute)
 	assert.ErrorIs(t, err, ErrLost, "node-1 lost the job")
 	require.NoError(t, Finish(ctx, *first))
-	assert.NotNil(t, stored(t, job.JobID), "a node that lost the job does not finish it")
+	assert.False(t, isDone(t, job.JobID), "a node that lost the job does not finish it")
 
 	require.NoError(t, Finish(ctx, *taken))
 	assert.True(t, isDone(t, job.JobID))
 }
 
-func TestAJobMergedDuringARunRunsAgainFromTheStart(t *testing.T) {
+func jobIDs(list []Job) []string {
+	ids := make([]string, 0, len(list))
+	for _, job := range list {
+		ids = append(ids, job.JobID)
+	}
+	return ids
+}
+
+func statusOf(t *testing.T, list ...Job) []string {
+	t.Helper()
+	statuses := make([]string, 0, len(list))
+	for _, job := range list {
+		statuses = append(statuses, stored(t, job.JobID).Status)
+	}
+	return statuses
+}
+
+func TestAnOrderedLaneRunsOneBatchAtATimeFromItsOldestJob(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
-	job, err := Enqueue(ctx, testType, "tree-1", "org-a", "org-a", `{"n":1}`)
-	require.NoError(t, err)
-	running, err := Claim(ctx, job.JobID, "node-1", time.Now().UTC(), time.Minute)
-	require.NoError(t, err)
-	running, err = SaveProgress(ctx, *running, `{"at":5}`, time.Now().UTC(), time.Minute)
+	// After the jobs recorded below, which can start from when they are recorded.
+	now := time.Now().UTC().Add(time.Second)
+	lane := make([]Job, 0, 4)
+	for _, initiator := range []string{"org-a", "sub-b", "sub-c"} {
+		job, err := Enqueue(ctx, testType, initiator, "org-a", `{}`)
+		require.NoError(t, err)
+		lane = append(lane, job)
+	}
+	otherTree, err := Enqueue(ctx, testType, "org-z", "org-z", `{}`)
 	require.NoError(t, err)
 
-	_, err = Enqueue(ctx, testType, "tree-1", "org-a", "org-a", `{"n":2}`)
+	notHead, err := Claim(ctx, lane[1], true, "node-1", now, time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, Finish(ctx, *running))
+	assert.Nil(t, notHead, "only the oldest job of a lane starts it")
 
-	again := stored(t, job.JobID)
-	require.NotNil(t, again, "the merged request is not done yet")
-	assert.Equal(t, StatusPending, again.Status)
-	assert.Empty(t, again.Progress, "the next run starts from the beginning")
-	assert.Empty(t, again.LeaseOwner)
-
-	rerun, err := Claim(ctx, job.JobID, "node-1", time.Now().UTC(), time.Minute)
+	run, err := Claim(ctx, lane[0], true, "node-1", now, time.Minute)
 	require.NoError(t, err)
-	assert.Equal(t, 2, rerun.RunGeneration)
-	require.NoError(t, Finish(ctx, *rerun))
-	assert.True(t, isDone(t, job.JobID))
+	require.NotNil(t, run)
+	assert.Equal(t, jobIDs(lane), jobIDs(run.Batch), "the pending jobs of the lane run together")
+	assert.Equal(t, []string{StatusRunning, StatusRunning, StatusRunning}, statusOf(t, lane...))
+
+	later, err := Enqueue(ctx, testType, "sub-b", "org-a", `{}`)
+	require.NoError(t, err)
+	blocked, err := Claim(ctx, later, true, "node-2", now, time.Minute)
+	require.NoError(t, err)
+	assert.Nil(t, blocked, "a job recorded during the run waits for the batch")
+	elsewhere, err := Claim(ctx, otherTree, true, "node-2", now, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, elsewhere, "another tree has its own lane")
+	assert.Equal(t, []string{otherTree.JobID}, jobIDs(elsewhere.Batch))
+
+	saved, err := SaveProgress(ctx, *run, `{"at":1}`, now, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, jobIDs(lane), jobIDs(saved.Batch), "the batch is kept through a save")
+	require.NoError(t, Finish(ctx, *saved))
+	assert.Equal(t, []string{StatusDone, StatusDone, StatusDone, StatusPending}, statusOf(t, append(lane, later)...))
+
+	next, err := Claim(ctx, later, true, "node-2", now, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, next, "the job recorded during the run starts the next batch")
+	assert.Equal(t, []string{later.JobID}, jobIDs(next.Batch))
+}
+
+func TestABatchTakesAtMostMaxBatchJobs(t *testing.T) {
+	newJobsDB(t)
+	ctx := context.Background()
+	defer func(size int) { MaxBatch = size }(MaxBatch)
+	MaxBatch = 2
+	var lane []Job
+	for i := 0; i < 3; i++ {
+		job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
+		require.NoError(t, err)
+		lane = append(lane, job)
+	}
+
+	run, err := Claim(ctx, lane[0], true, "node-1", time.Now().UTC(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, jobIDs(lane[:2]), jobIDs(run.Batch))
+	assert.Equal(t, StatusPending, stored(t, lane[2].JobID).Status)
+}
+
+func TestTheHeadOfALaneIsItsOldestRunningJobThenItsOldestPendingJob(t *testing.T) {
+	now := time.Now().UTC()
+	ordered := func(jobType string) bool { return jobType == "ordered" }
+	job := func(seq int, jobType, tree, status string) Job {
+		return Job{JobSeq: seq, JobID: strconv.Itoa(seq), JobType: jobType, PrimaryOrgID: tree, Status: status,
+			NotBefore: now}
+	}
+	all := make([]Job, 0, 14)
+	all = append(all,
+		job(1, "ordered", "t1", StatusDone),
+		job(2, "ordered", "t1", StatusPending),
+		job(3, "ordered", "t1", StatusRunning),
+		job(4, "ordered", "t1", StatusRunning),
+		job(5, "ordered", "t2", StatusFailed),
+		job(6, "ordered", "t2", StatusPending),
+		job(7, "ordered", "t2", StatusPending),
+		job(8, "parallel", "t1", StatusPending),
+		job(9, "parallel", "t1", StatusRunning),
+		job(10, "parallel", "t1", StatusFailed),
+	)
+	leased := job(11, "ordered", "t3", StatusRunning)
+	leased.LeaseOwner, leased.LeaseUntil = "node-2", now.Add(time.Minute)
+	waiting := job(12, "ordered", "t4", StatusRunning)
+	waiting.NotBefore = now.Add(time.Minute)
+	all = append(all, leased, job(13, "ordered", "t3", StatusPending), waiting, job(14, "ordered", "t4", StatusPending))
+
+	found := heads(all, ordered, "node-1", now)
+	seqs := make([]int, 0, len(found))
+	for _, head := range found {
+		seqs = append(seqs, head.JobSeq)
+	}
+	assert.ElementsMatch(t, []int{3, 6, 8, 9}, seqs,
+		"a running batch, the oldest pending job, and each startable job of a parallel type; a lane whose head "+
+			"another node holds or that waits for a retry starts nothing")
 }
 
 func TestAFailedRunIsTriedAgainLaterAndStopsAfterTheLastAttempt(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
-	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
 	now := time.Now().UTC()
 
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
-		claimed, err := Claim(ctx, job.JobID, "node-1", now, time.Minute)
+		claimed, err := Claim(ctx, job, false, "node-1", now, time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claimed, "attempt %d", attempt)
 		claimed, err = SaveProgress(ctx, *claimed, `{"at":7}`, now, time.Minute)
@@ -186,21 +283,51 @@ func TestAFailedRunIsTriedAgainLaterAndStopsAfterTheLastAttempt(t *testing.T) {
 		assert.Equal(t, "boom", retry.LastError)
 		assert.Equal(t, `{"at":7}`, retry.Progress, "a retry resumes from the progress")
 		assert.Empty(t, retry.LeaseOwner)
-		notYet, err := Claim(ctx, job.JobID, "node-1", now, time.Minute)
+		if attempt < MaxAttempts {
+			assert.Equal(t, StatusRunning, retry.Status, "a job waits for its retry as running")
+		}
+		notYet, err := Claim(ctx, job, false, "node-1", now, time.Minute)
 		require.NoError(t, err)
 		assert.Nil(t, notYet, "not before the retry delay")
 		now = retry.NotBefore
 	}
 	assert.Equal(t, StatusFailed, stored(t, job.JobID).Status)
-	never, err := Claim(ctx, job.JobID, "node-1", now.Add(24*time.Hour), time.Minute)
+	never, err := Claim(ctx, job, false, "node-1", now.Add(24*time.Hour), time.Minute)
 	require.NoError(t, err)
 	assert.Nil(t, never, "a failed job is not run again")
+}
 
-	_, err = Enqueue(ctx, testType, job.JobKey, "org-a", "org-a", `{}`)
+func TestABatchIsTriedAgainTogetherAndStopsTogether(t *testing.T) {
+	newJobsDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Add(time.Second)
+	var lane []Job
+	for i := 0; i < 2; i++ {
+		job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
+		require.NoError(t, err)
+		lane = append(lane, job)
+	}
+
+	for attempt := 1; attempt <= MaxAttempts; attempt++ {
+		run, err := Claim(ctx, lane[0], true, "node-1", now, time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, run, "attempt %d", attempt)
+		assert.Equal(t, jobIDs(lane), jobIDs(run.Batch), "a retry has the same batch")
+		_, err = Fail(ctx, *run, errors.New("boom"), now)
+		require.NoError(t, err)
+		other, err := Claim(ctx, lane[1], true, "node-2", now.Add(time.Hour), time.Minute)
+		require.NoError(t, err)
+		assert.Nil(t, other, "only the head resumes the batch")
+		now = stored(t, lane[0].JobID).NotBefore
+	}
+	assert.Equal(t, []string{StatusFailed, StatusFailed}, statusOf(t, lane...), "the batch stops with its head")
+
+	next, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
-	revived := stored(t, job.JobID)
-	assert.Equal(t, StatusPending, revived.Status, "a new request makes a failed job pending again")
-	assert.Zero(t, revived.Attempts)
+	run, err := Claim(ctx, next, true, "node-1", now, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, run, "a failed batch does not hold back the next job of the lane")
+	assert.Equal(t, []string{next.JobID}, jobIDs(run.Batch))
 }
 
 func TestRetryDelayDoublesUpToItsLimit(t *testing.T) {

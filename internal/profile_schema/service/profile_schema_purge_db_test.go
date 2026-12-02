@@ -135,7 +135,8 @@ func TestTheNameIsHeldUntilEveryNodeHasSeenThePurgeEnd(t *testing.T) {
 		constants.Traits))
 	tasks := env.pendingPurges(t)
 	require.Len(t, tasks, 1)
-	claimed, err := jobs.Claim(env.ctx, tasks[0].JobID, "node-1", time.Now().UTC(), time.Minute)
+	claimed, err := jobs.Claim(env.ctx, jobs.Job{JobID: tasks[0].JobID}, false, "node-1", time.Now().UTC(),
+		time.Minute)
 	require.NoError(t, err)
 	require.NoError(t, jobs.Finish(env.ctx, *claimed))
 

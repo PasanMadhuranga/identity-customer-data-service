@@ -20,9 +20,10 @@ package purge
 
 import (
 	"context"
-	"slices"
 
+	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	orgStore "github.com/wso2/identity-customer-data-service/internal/organization/store"
+	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
 // PrimaryOrgID returns the primary organization of an organization: the tree a purge covers. An organization
@@ -38,23 +39,21 @@ func PrimaryOrgID(ctx context.Context, orgID string) (string, error) {
 	return org.PrimaryOrgID, nil
 }
 
-// OrgsOf returns every organization a task covers, sorted by org ID: the organizations of its tree, since a
-// shared or inherited attribute leaves values in sub organizations too. The organization of the task is always
-// one of them, stored or not.
-func OrgsOf(ctx context.Context, task Task) ([]string, error) {
-	orgs, err := orgStore.GetOrganizationsByPrimaryOrg(ctx, task.PrimaryOrgID)
+// OrgsOf returns the organizations that the purge of a job covers, sorted by org ID: the organization that
+// deleted the attributes and every organization below it, since a shared or inherited attribute leaves values in
+// them too. The organization that deleted them is one of them, stored or not.
+func OrgsOf(ctx context.Context, job jobs.Job) ([]string, error) {
+	requests, err := jobs.ScopeRequests([]jobs.Job{job})
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(orgs)+1)
+	orgs, err := orgService.OrgsInScopes(ctx, job.PrimaryOrgID, requests)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(orgs))
 	for _, org := range orgs {
 		ids = append(ids, org.OrgID)
 	}
-	if !slices.Contains(ids, task.OrgID) {
-		ids = append(ids, task.OrgID)
-	}
-	// The worker resumes by skipping the organizations that sort before its cursor, so the order is Go's, not the
-	// collation of the database.
-	slices.Sort(ids)
 	return ids, nil
 }

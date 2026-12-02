@@ -171,6 +171,8 @@ func (urs *UnificationRuleService) AddUnificationRule(ctx context.Context,
 	if err := store.AddUnificationRule(ctx, rule, orgID); err != nil {
 		return err
 	}
+	// A new rule has no sharing policy yet, so it runs only in its own organization.
+	ruleChanged(RuleChange{OrgID: orgID, RuleID: rule.RuleID, PropertyName: rule.PropertyName})
 	return nil
 }
 
@@ -325,7 +327,7 @@ func (urs *UnificationRuleService) PatchUnificationRule(ctx context.Context,
 	if err := store.PatchUnificationRule(ctx, ruleID, orgID, updatedRule); err != nil {
 		return err
 	}
-	notifyIfShared(ctx, SharedRuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: updatedRule.PropertyName,
+	reportRuleChange(ctx, RuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: updatedRule.PropertyName,
 		KeyShapeChanged: keyShapeChanged(existingRules, ruleID, updatedRule)})
 	return nil
 }
@@ -388,16 +390,15 @@ func (urs *UnificationRuleService) DeleteUnificationRule(ctx context.Context, ru
 		return err
 	}
 	// The rule no longer runs anywhere, even when its policies are not yet removed.
-	if shared {
-		defer sharedRuleChanged(SharedRuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: rule.PropertyName,
-			Deleted: true})
-	}
+	defer ruleChanged(RuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: rule.PropertyName, Deleted: true,
+		Shared: shared})
 	return sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, ruleID)
 }
 
-// SharedRuleChange is a change of a unification rule that has a sharing policy, so the change can
-// change the rules that run in the sub organizations.
-type SharedRuleChange struct {
+// RuleChange is a change of a unification rule of an organization: an add, a patch or a delete.
+// It changes the index of the organization, and, for a rule that has a sharing policy, the rules
+// that run in the sub organizations.
+type RuleChange struct {
 	OrgID        string
 	RuleID       string
 	PropertyName string
@@ -406,38 +407,39 @@ type SharedRuleChange struct {
 	KeyShapeChanged bool
 	// Deleted says that the rule was deleted.
 	Deleted bool
+	// Shared says that the rule has a sharing policy, or that it could not be read whether it has.
+	Shared bool
 }
 
-// sharedRuleChangeFunc is called after a shared rule changes. It is set at startup via
-// RegisterSharedRuleChangeFunc to avoid import cycles.
-var sharedRuleChangeFunc atomic.Pointer[func(SharedRuleChange)]
+// ruleChangeFunc is called after a rule changes. It is set at startup via RegisterRuleChangeFunc
+// to avoid import cycles.
+var ruleChangeFunc atomic.Pointer[func(RuleChange)]
 
-// RegisterSharedRuleChangeFunc sets the callback for a change of a shared rule. A nil function removes it.
-func RegisterSharedRuleChangeFunc(fn func(SharedRuleChange)) {
+// RegisterRuleChangeFunc sets the callback for a change of a rule. A nil function removes it.
+func RegisterRuleChangeFunc(fn func(RuleChange)) {
 	if fn == nil {
-		sharedRuleChangeFunc.Store(nil)
+		ruleChangeFunc.Store(nil)
 		return
 	}
-	sharedRuleChangeFunc.Store(&fn)
+	ruleChangeFunc.Store(&fn)
 }
 
-func sharedRuleChanged(change SharedRuleChange) {
-	if fn := sharedRuleChangeFunc.Load(); fn != nil {
+func ruleChanged(change RuleChange) {
+	if fn := ruleChangeFunc.Load(); fn != nil {
 		(*fn)(change)
 	}
 }
 
-// notifyIfShared reports the change when the rule is shared. A rule that is not shared runs only
-// in its own organization.
-func notifyIfShared(ctx context.Context, change SharedRuleChange) {
+// reportRuleChange reports the change, with whether the rule is shared. A rule whose sharing cannot
+// be read is reported as shared, which reconciles more organizations than needed and misses none.
+func reportRuleChange(ctx context.Context, change RuleChange) {
 	shared, err := sharingService.IsShared(ctx, model.SharingResourceType, change.RuleID, change.OrgID)
 	if err != nil {
 		log.GetLogger().Error(fmt.Sprintf("Failed to check whether rule '%s' is shared. It is reported as "+
 			"shared.", change.RuleID), log.Error(err))
 	}
-	if shared || err != nil {
-		sharedRuleChanged(change)
-	}
+	change.Shared = shared || err != nil
+	ruleChanged(change)
 }
 
 // findEffectiveAttribute returns the attribute with the name from the effective schema of the

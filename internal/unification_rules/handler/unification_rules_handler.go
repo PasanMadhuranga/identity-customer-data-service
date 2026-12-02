@@ -29,7 +29,6 @@ import (
 	"time"
 
 	adminConfigService "github.com/wso2/identity-customer-data-service/internal/admin_config/service"
-	"github.com/wso2/identity-customer-data-service/internal/identity_resolution/worker"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/audit"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
@@ -220,11 +219,7 @@ func (urh *UnificationRulesHandler) AddUnificationRule(w http.ResponseWriter, r 
 	addedRuleResponse := toRuleResponse(*addedRule)
 	audit.SetTargetID(ctx, addedRule.RuleID)
 
-	// Trigger reindex if rule is active.
-	if addedRule.IsActive {
-		worker.StartIndexBackfill(org.ID, *addedRule)
-	}
-
+	// The rule service reports the new rule, and the reindexer indexes the existing profiles for it.
 	utils.RespondJSON(w, http.StatusCreated, addedRuleResponse, constants.UnificationRuleResource)
 }
 
@@ -352,14 +347,12 @@ func (urh *UnificationRulesHandler) PatchUnificationRule(w http.ResponseWriter, 
 	ruleProvider := provider.NewUnificationRuleProvider()
 	ruleService := ruleProvider.GetUnificationRuleService()
 
-	// Fetch old rule to detect is_active changes. Only a rule that the organization owns can change.
+	// Fetch the rule to patch. Only a rule that the organization owns can change.
 	oldRule, err := ruleService.GetOwnedUnificationRule(ctx, ruleID, org.ID)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
 	}
-	wasActive := oldRule.IsActive
-
 	updatedRule := *oldRule
 
 	if ruleUpdateRequest.Priority != nil {
@@ -452,29 +445,9 @@ func (urh *UnificationRulesHandler) PatchUnificationRule(w http.ResponseWriter, 
 		return
 	}
 
-	// Detect activation / deactivation and trigger reindex.
-	nowActive := newRule.IsActive
-	if !wasActive && nowActive {
-		worker.StartIndexBackfill(org.ID, *newRule)
-	}
-	if wasActive && !nowActive {
-		worker.StartIndexRemoval(org.ID, newRule.PropertyName)
-	}
-
-	// Either of these changes the shape of the keys the rule writes, so what is already in
-	// the index no longer matches what the rule would produce now.
-	//
-	// attribute_type decides the normalisation and which extra keys exist at all;
-	// unification_method decides whether the recall-widening keys are written — a rule
-	// switched from deterministic to fuzzy has only its exact key indexed, so it keeps
-	// behaving exactly like a deterministic rule for every existing profile until each one
-	// happens to be rewritten. The rule looks enabled and finds nothing new.
-	keyShapeChanged := oldRule.AttributeType != newRule.AttributeType ||
-		oldRule.UnificationMethod != newRule.UnificationMethod
-	if wasActive && nowActive && keyShapeChanged {
-		worker.StartIndexRebuild(org.ID, *newRule)
-	}
-
+	// The rule service reports the change, and the reindexer matches the index to the rule: it
+	// indexes a rule that is switched on, removes the index of a rule that is switched off, and
+	// indexes again a rule whose attribute type or method changed.
 	ruleResponse := toRuleResponse(*newRule)
 	utils.RespondJSON(w, http.StatusOK, ruleResponse, constants.UnificationRuleResource)
 }
@@ -510,8 +483,7 @@ func (urh *UnificationRulesHandler) DeleteUnificationRule(w http.ResponseWriter,
 	ruleProvider := provider.NewUnificationRuleProvider()
 	ruleService := ruleProvider.GetUnificationRuleService()
 	// Delete only a rule that the organization owns.
-	rule, err := ruleService.GetOwnedUnificationRule(ctx, ruleID, org.ID)
-	if err != nil {
+	if _, err := ruleService.GetOwnedUnificationRule(ctx, ruleID, org.ID); err != nil {
 		if clientErr := new(errors2.ClientError); errors.As(err, &clientErr) &&
 			clientErr.StatusCode == http.StatusNotFound {
 			w.WriteHeader(http.StatusNoContent)
@@ -526,11 +498,7 @@ func (urh *UnificationRulesHandler) DeleteUnificationRule(w http.ResponseWriter,
 		return
 	}
 
-	// If the deleted rule was active, trigger cleanup of its blocking keys.
-	if rule != nil && rule.IsActive {
-		worker.StartIndexRemoval(org.ID, rule.PropertyName)
-	}
-
+	// The rule service reports the delete, and the reindexer removes the index of the rule.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -31,17 +31,17 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 )
 
-func recordSharedRuleChanges(t *testing.T) func() []string {
+func recordRuleChanges(t *testing.T) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var changed []string
-	RegisterSharedRuleChangeFunc(func(c SharedRuleChange) {
+	RegisterRuleChangeFunc(func(c RuleChange) {
 		mu.Lock()
 		defer mu.Unlock()
-		changed = append(changed, fmt.Sprintf("%s %s %s shape=%t deleted=%t", c.OrgID, c.RuleID, c.PropertyName,
-			c.KeyShapeChanged, c.Deleted))
+		changed = append(changed, fmt.Sprintf("%s %s %s shape=%t deleted=%t shared=%t", c.OrgID, c.RuleID,
+			c.PropertyName, c.KeyShapeChanged, c.Deleted, c.Shared))
 	})
-	t.Cleanup(func() { RegisterSharedRuleChangeFunc(nil) })
+	t.Cleanup(func() { RegisterRuleChangeFunc(nil) })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -51,18 +51,25 @@ func recordSharedRuleChanges(t *testing.T) func() []string {
 	}
 }
 
-func TestOnlyAChangeOfASharedRuleIsReported(t *testing.T) {
+func TestEveryRuleChangeIsReportedWithWhetherTheRuleIsShared(t *testing.T) {
 	env := newRulesEnv(t)
 	svc := &UnificationRuleService{}
+	changes := recordRuleChanges(t)
 	env.mustAdd(t, env.newRule("city", "traits.city", 1))
 	env.mustAdd(t, env.newRule("phone", "traits.phone", 2))
-	changes := recordSharedRuleChanges(t)
+	assert.Equal(t, []string{
+		env.orgID + " rule-city traits.city shape=false deleted=false shared=false",
+		env.orgID + " rule-phone traits.phone shape=false deleted=false shared=false",
+	}, changes(), "a new rule is reported")
 
 	patch := env.newRule("city", "traits.city", 1)
 	patch.IsActive = false
 	require.NoError(t, svc.PatchUnificationRule(env.ctx, "rule-city", env.orgID, patch))
 	require.NoError(t, svc.DeleteUnificationRule(env.ctx, "rule-phone", env.orgID))
-	assert.Empty(t, changes(), "a rule that is not shared runs only in its own organization")
+	assert.Equal(t, []string{
+		env.orgID + " rule-city traits.city shape=false deleted=false shared=false",
+		env.orgID + " rule-phone traits.phone shape=false deleted=true shared=false",
+	}, changes(), "a rule that is not shared changes the index of its own organization")
 
 	require.NoError(t, shareStore.CreatePolicy(env.ctx, shareModel.Policy{
 		PolicyID: "policy-city", ResourceType: model.SharingResourceType, ResourceID: "rule-city",
@@ -71,13 +78,13 @@ func TestOnlyAChangeOfASharedRuleIsReported(t *testing.T) {
 	}))
 	patch.IsActive = true
 	require.NoError(t, svc.PatchUnificationRule(env.ctx, "rule-city", env.orgID, patch))
-	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=false"}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=false shared=true"}, changes())
 
 	// A change of the method changes the shape of the keys.
 	patch.UnificationMethod = constants.UnificationMethodFuzzy
 	require.NoError(t, svc.PatchUnificationRule(env.ctx, "rule-city", env.orgID, patch))
-	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=true deleted=false"}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=true deleted=false shared=true"}, changes())
 
 	require.NoError(t, svc.DeleteUnificationRule(env.ctx, "rule-city", env.orgID))
-	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=true"}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=true shared=true"}, changes())
 }

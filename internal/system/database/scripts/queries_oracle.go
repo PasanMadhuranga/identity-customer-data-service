@@ -21,6 +21,15 @@ package scripts
 // oracleNow is the current time in UTC
 const oracleNow = "FROM_TZ(SYS_EXTRACT_UTC(SYSTIMESTAMP), 'UTC')"
 
+// oracleChainOf is chainOf with a CYCLE clause on hops, so a parent cycle ends at maxChainHops, not ORA-32044.
+const oracleChainOf = `WITH chain (org_id, parent_org_id, hops) AS (
+		SELECT org_id, parent_org_id, 0 FROM organizations WHERE org_id = $1
+		UNION ALL
+		SELECT o.org_id, o.parent_org_id, c.hops + 1 FROM organizations o JOIN chain c ON o.org_id = c.parent_org_id
+		WHERE c.hops < ` + maxChainHops + `)
+		CYCLE org_id, hops SET is_cycle TO 'Y' DEFAULT 'N'
+		`
+
 // oracleStatements contains statements that need Oracle-specific versions.
 var oracleStatements = map[string]string{
 	"CDS-APP-01": `MERGE INTO applications t
@@ -148,21 +157,13 @@ var oracleStatements = map[string]string{
 			updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
 
-	"CDS-ORG-07": `WITH chain (org_id, parent_org_id, hops) AS (
-		SELECT org_id, parent_org_id, 0 FROM organizations WHERE org_id = $1
-		UNION ALL
-		SELECT o.org_id, o.parent_org_id, c.hops + 1 FROM organizations o JOIN chain c ON o.org_id = c.parent_org_id
-		WHERE c.hops < 64)
-		SELECT o.org_id, o.org_handle, o.org_name, o.parent_org_id, o.primary_org_id, o.status,
+	"CDS-ORG-07": oracleChainOf +
+		`SELECT o.org_id, o.org_handle, o.org_name, o.parent_org_id, o.primary_org_id, o.status,
 		o.created_at, o.updated_at FROM organizations o JOIN chain c ON c.org_id = o.org_id
 		ORDER BY c.hops DESC`,
 
-	"CDS-ORG-09": `WITH chain (org_id, parent_org_id, hops) AS (
-		SELECT org_id, parent_org_id, 0 FROM organizations WHERE org_id = $1
-		UNION ALL
-		SELECT o.org_id, o.parent_org_id, c.hops + 1 FROM organizations o JOIN chain c ON o.org_id = c.parent_org_id
-		WHERE c.hops < 64)
-		SELECT o.org_id, o.org_handle, o.org_name, o.parent_org_id, o.primary_org_id, o.status,
+	"CDS-ORG-09": oracleChainOf +
+		`SELECT o.org_id, o.org_handle, o.org_name, o.parent_org_id, o.primary_org_id, o.status,
 		o.created_at, o.updated_at, c.hops FROM organizations o JOIN chain c ON c.org_id = o.org_id
 		WHERE c.hops > 0 ORDER BY c.hops`,
 

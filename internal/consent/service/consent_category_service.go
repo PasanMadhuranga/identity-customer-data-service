@@ -30,6 +30,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/consent/model"
 	"github.com/wso2/identity-customer-data-service/internal/consent/store"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
+	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
@@ -176,54 +177,67 @@ func (cs *ConsentCategoryService) validateConsentCat(category model.ConsentCateg
 	return nil, true
 }
 
-// resolveAttributeScopes looks up each attribute in the profile schema by name and populates
-// Scope (converted to API scope) and AttributeID. Returns an error if any attribute_name is
-// not found in the org's schema. For applicationData scope, app_id must also be provided.
+// resolveAttributeScopes looks up each attribute in the profile schema and populates Scope
+// (converted to API scope) and AttributeID. Returns an error if any attribute is not found in the
+// org's schema. An applicationData attribute is looked up by its name and its
+// application_identifier, which is required, since applications name their attributes
+// independently.
 func resolveAttributeScopes(ctx context.Context,
 	orgID string, attrs []model.ConsentAttribute) ([]model.ConsentAttribute, error) {
-	svc := schemaService.GetProfileSchemaService()
 	resolved := make([]model.ConsentAttribute, 0, len(attrs))
 	for _, attr := range attrs {
-		schemaAttr, err := svc.GetProfileSchemaAttributeByName(ctx, attr.AttributeName, orgID)
-		if err != nil || schemaAttr == nil {
-			return nil, errors2.NewClientError(errors2.ErrorMessage{
-				Code:        errors2.ConsentCatValidation.Code,
-				Message:     errors2.ConsentCatValidation.Message,
-				Description: fmt.Sprintf("attribute_name '%s' not found in org schema.", attr.AttributeName),
-			}, http.StatusBadRequest)
-		}
 		// Infer scope directly from the attribute_name prefix — more reliable than reading
 		// the scope column from profile_schema (avoids any query/mapping inconsistency).
 		attr.Scope = inferScope(attr.AttributeName)
-		attr.AttributeID = schemaAttr.AttributeID
-		if attr.Scope == constants.ApplicationData {
-			if attr.ApplicationIdentifier == "" {
-				return nil, errors2.NewClientError(errors2.ErrorMessage{
-					Code:    errors2.ConsentCatValidation.Code,
-					Message: errors2.ConsentCatValidation.Message,
-					Description: fmt.Sprintf(
-						"application_identifier is required for applicationData attribute '%s'.",
-						attr.AttributeName,
-					),
-				}, http.StatusBadRequest)
-			}
-			if schemaAttr.ApplicationIdentifier != attr.ApplicationIdentifier {
-				return nil, errors2.NewClientError(errors2.ErrorMessage{
-					Code:    errors2.ConsentCatValidation.Code,
-					Message: errors2.ConsentCatValidation.Message,
-					Description: fmt.Sprintf(
-						"application_identifier '%s' does not match the application_identifier '%s' "+
-							"registered in the schema for attribute '%s'.",
-						attr.ApplicationIdentifier,
-						schemaAttr.ApplicationIdentifier,
-						attr.AttributeName,
-					),
-				}, http.StatusBadRequest)
-			}
+		schemaAttr, err := schemaAttributeOf(ctx, orgID, attr)
+		if err != nil {
+			return nil, err
 		}
+		attr.AttributeID = schemaAttr.AttributeID
 		resolved = append(resolved, attr)
 	}
 	return resolved, nil
+}
+
+// schemaAttributeOf returns the schema attribute a consent attribute names, or a client error when
+// the org's schema has none.
+func schemaAttributeOf(ctx context.Context, orgID string,
+	attr model.ConsentAttribute) (*schemaModel.ProfileSchemaAttribute, error) {
+	svc := schemaService.GetProfileSchemaService()
+	if attr.Scope != constants.ApplicationData {
+		schemaAttr, err := svc.GetProfileSchemaAttributeByName(ctx, attr.AttributeName, orgID)
+		if err != nil {
+			return nil, err
+		}
+		if schemaAttr == nil {
+			return nil, consentAttributeError(fmt.Sprintf("attribute_name '%s' not found in org schema.",
+				attr.AttributeName))
+		}
+		return schemaAttr, nil
+	}
+
+	if attr.ApplicationIdentifier == "" {
+		return nil, consentAttributeError(fmt.Sprintf(
+			"application_identifier is required for applicationData attribute '%s'.", attr.AttributeName))
+	}
+	schemaAttr, err := svc.GetApplicationDataAttribute(ctx, attr.AttributeName, attr.ApplicationIdentifier, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if schemaAttr == nil {
+		return nil, consentAttributeError(fmt.Sprintf(
+			"attribute_name '%s' not found in org schema for application_identifier '%s'.",
+			attr.AttributeName, attr.ApplicationIdentifier))
+	}
+	return schemaAttr, nil
+}
+
+func consentAttributeError(description string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.ConsentCatValidation.Code,
+		Message:     errors2.ConsentCatValidation.Message,
+		Description: description,
+	}, http.StatusBadRequest)
 }
 
 // inferScope derives the API-facing scope from the attribute_name prefix.

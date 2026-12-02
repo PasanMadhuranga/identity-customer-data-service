@@ -66,6 +66,8 @@ type ProfileSchemaServiceInterface interface {
 	) (model.ProfileSchemaAttribute, error)
 	GetProfileSchemaAttributeByName(ctx context.Context,
 		attributeName string, orgID string) (*model.ProfileSchemaAttribute, error)
+	GetApplicationDataAttribute(ctx context.Context,
+		attributeName string, applicationIdentifier string, orgID string) (*model.ProfileSchemaAttribute, error)
 	UpdateProfileSchemaAttributeByID(ctx context.Context,
 		orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) error
 	DeleteProfileSchemaAttributeByID(ctx context.Context, orgID string, attributeID string, scope string) error
@@ -482,6 +484,23 @@ func getOwnedShareableAttribute(ctx context.Context, orgID string, scope,
 func (s *ProfileSchemaService) GetProfileSchemaAttributeByName(ctx context.Context,
 	attributeName string, orgID string) (*model.ProfileSchemaAttribute, error) {
 	return psstr.GetProfileSchemaAttributeByName(ctx, orgID, attributeName)
+}
+
+// GetApplicationDataAttribute returns the organization's own application data attribute with the
+// given name that belongs to the given application. Applications name their attributes
+// independently, so a name alone does not identify one.
+func (s *ProfileSchemaService) GetApplicationDataAttribute(ctx context.Context,
+	attributeName string, applicationIdentifier string, orgID string) (*model.ProfileSchemaAttribute, error) {
+	attrs, err := psstr.GetProfileSchemaAttributesByScope(ctx, orgID, constants.ApplicationData)
+	if err != nil {
+		return nil, err
+	}
+	for i := range attrs {
+		if attrs[i].AttributeName == attributeName && attrs[i].ApplicationIdentifier == applicationIdentifier {
+			return &attrs[i], nil
+		}
+	}
+	return nil, nil
 }
 
 // GetProfileSchemaAttributesByScope retrieves profile schema attributes for a specific scope.

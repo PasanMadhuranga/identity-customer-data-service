@@ -255,6 +255,36 @@ func Test_Consent(t *testing.T) {
 		_ = svc.DeleteConsentCategory(context.Background(), created.CategoryIdentifier, org.ID)
 	})
 
+	t.Run("Add_applicationData_attribute_whose_name_another_application_also_uses", func(t *testing.T) {
+		const otherAppID = "app-client-002"
+		_, err := schemaSvc.AddProfileSchemaAttributesForScope(context.Background(),
+			[]profileSchemaModel.ProfileSchemaAttribute{{
+				OrgID:                 org.ID,
+				AttributeID:           uuid.New().String(),
+				AttributeName:         "application_data.events.event_name",
+				DisplayName:           "Event Name",
+				ValueType:             constants.StringDataType,
+				MergeStrategy:         "combine",
+				Mutability:            constants.MutabilityReadWrite,
+				ApplicationIdentifier: otherAppID,
+			}}, constants.ApplicationData, org.ID)
+		require.NoError(t, err)
+
+		for _, appID := range []string{testAppID, otherAppID} {
+			created, err := svc.AddConsentCategory(context.Background(), org.ID, consentModel.ConsentCategory{
+				CategoryName: "Events of " + appID,
+				OrgID:        org.ID,
+				Purpose:      "profiling",
+				Attributes: []consentModel.ConsentAttribute{
+					{AttributeName: "application_data.events.event_name", ApplicationIdentifier: appID},
+				},
+			})
+			require.NoError(t, err, "each application gets a category over its own attribute")
+			assert.Equal(t, appID, created.Attributes[0].ApplicationIdentifier)
+			_ = svc.DeleteConsentCategory(context.Background(), created.CategoryIdentifier, org.ID)
+		}
+	})
+
 	t.Run("Reject_applicationData_attribute_with_missing_application_identifier", func(t *testing.T) {
 		cat := consentModel.ConsentCategory{
 			CategoryName: "Missing ApplicationIdentifier",

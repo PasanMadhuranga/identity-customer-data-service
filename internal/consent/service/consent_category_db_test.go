@@ -166,6 +166,34 @@ func TestAddConsentCategoryRefusals(t *testing.T) {
 	}
 }
 
+// Applications name their attributes independently, so each application that defines a name gets
+// a category over its own attribute.
+func TestAddConsentCategoryOverApplicationsThatShareAnAttributeName(t *testing.T) {
+	env := newConsentEnv(t)
+	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(env.ctx, []schemaModel.ProfileSchemaAttribute{{
+		AttributeID:           "attr-billing-last_purchase",
+		AttributeName:         "application_data.last_purchase",
+		Scope:                 constants.ApplicationData,
+		ApplicationIdentifier: "billing_app",
+		ValueType:             constants.StringDataType,
+		MergeStrategy:         "overwrite",
+		Mutability:            constants.MutabilityReadWrite,
+	}}, constants.ApplicationData, env.orgID))
+
+	for appID, attributeID := range map[string]string{
+		"crm_app":     "attr-application_data.last_purchase",
+		"billing_app": "attr-billing-last_purchase",
+	} {
+		t.Run(appID, func(t *testing.T) {
+			added := env.mustAdd(t, category("Purchases of "+appID, "profiling", consentModel.ConsentAttribute{
+				AttributeName: "application_data.last_purchase", ApplicationIdentifier: appID}))
+
+			require.Len(t, added.Attributes, 1)
+			assert.Equal(t, attributeID, added.Attributes[0].AttributeID, "the attribute of that application")
+		})
+	}
+}
+
 func TestGetAllConsentCategories(t *testing.T) {
 	env := newConsentEnv(t)
 

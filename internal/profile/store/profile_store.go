@@ -1158,7 +1158,7 @@ func GetAllProfilesWithFilter(ctx context.Context,
 			jsonCol := "p." + scope
 			switch operator {
 			case "eq":
-				condition, arg, err := scripts.JSONEqCondition(dbType, jsonCol, []string{key}, value, argID)
+				condition, arg, err := scripts.JSONEqCondition(dbType, jsonCol, filterKeyPath(key), value, argID)
 				if err != nil {
 					return nil, false, errors2.NewServerError(errors2.ErrorMessage{
 						Code:        errors2.FilterProfile.Code,
@@ -1169,7 +1169,7 @@ func GetAllProfilesWithFilter(ctx context.Context,
 				conditions = append(conditions, condition)
 				args = append(args, arg)
 			case "co", "sw":
-				condition, err := scripts.JSONLikeCondition(dbType, jsonCol, []string{key}, argID)
+				condition, err := scripts.JSONLikeCondition(dbType, jsonCol, filterKeyPath(key), argID)
 				if err != nil {
 					return nil, false, errors2.NewServerError(errors2.ErrorMessage{
 						Code:        errors2.FilterProfile.Code,
@@ -1221,12 +1221,10 @@ func GetAllProfilesWithFilter(ctx context.Context,
 			argID++
 
 		case "application_data":
-			var appAlias, appKey string
+			var appAlias string
+			appID, appKey := splitApplicationDataKey(key)
 
-			if strings.Contains(key, ".") {
-				appScope := strings.SplitN(key, ".", 2)
-				appID := appScope[0]
-				appKey = appScope[1]
+			if appID != "" {
 				appAlias = "a_" + sanitizeForAlias(appID)
 
 				if !joinedAppIDs[appID] {
@@ -1238,7 +1236,6 @@ func GetAllProfilesWithFilter(ctx context.Context,
 					joinedAppIDs[appID] = true
 				}
 			} else {
-				appKey = key
 				appAlias = "a"
 				if !joinedAppIDs["__generic"] {
 					baseSQL += `
@@ -1249,7 +1246,7 @@ func GetAllProfilesWithFilter(ctx context.Context,
 			}
 
 			appDataCol := appAlias + ".application_data"
-			appDataPath := []string{"app_specific_data", appKey}
+			appDataPath := append([]string{"app_specific_data"}, filterKeyPath(appKey)...)
 
 			switch operator {
 			case "eq":
@@ -1501,14 +1498,14 @@ func buildProfileIDsQuery(dbType, orgID string, filters, restrictTo []string) (s
 			jsonCol := "p." + scope
 			switch operator {
 			case "eq":
-				condition, arg, err := scripts.JSONEqCondition(dbType, jsonCol, []string{key}, value, argID)
+				condition, arg, err := scripts.JSONEqCondition(dbType, jsonCol, filterKeyPath(key), value, argID)
 				if err != nil {
 					return "", nil, filterError(fmt.Sprintf("Invalid filter value for key: %s", key), err)
 				}
 				conditions = append(conditions, condition)
 				args = append(args, arg)
 			case "co", "sw", "ew":
-				condition, err := scripts.JSONLikeCondition(dbType, jsonCol, []string{key}, argID)
+				condition, err := scripts.JSONLikeCondition(dbType, jsonCol, filterKeyPath(key), argID)
 				if err != nil {
 					return "", nil, filterError(fmt.Sprintf("Invalid filter key: %s", key), err)
 				}
@@ -1534,12 +1531,10 @@ func buildProfileIDsQuery(dbType, orgID string, filters, restrictTo []string) (s
 			argID++
 
 		case "application_data":
-			var appAlias, appKey string
+			var appAlias string
+			appID, appKey := splitApplicationDataKey(key)
 
-			if strings.Contains(key, ".") {
-				appScope := strings.SplitN(key, ".", 2)
-				appID := appScope[0]
-				appKey = appScope[1]
+			if appID != "" {
 				appAlias = "a_" + sanitizeForAlias(appID)
 
 				if !joinedAppIDs[appID] {
@@ -1551,7 +1546,6 @@ func buildProfileIDsQuery(dbType, orgID string, filters, restrictTo []string) (s
 					joinedAppIDs[appID] = true
 				}
 			} else {
-				appKey = key
 				appAlias = "a"
 				if !joinedAppIDs["__generic"] {
 					baseSQL += ` INNER JOIN application_data a ON a.profile_id = p.profile_id`
@@ -1560,7 +1554,7 @@ func buildProfileIDsQuery(dbType, orgID string, filters, restrictTo []string) (s
 			}
 
 			appDataCol := appAlias + ".application_data"
-			appDataPath := []string{"app_specific_data", appKey}
+			appDataPath := append([]string{"app_specific_data"}, filterKeyPath(appKey)...)
 
 			switch operator {
 			case "eq":
@@ -1603,6 +1597,26 @@ func buildProfileIDsQuery(dbType, orgID string, filters, restrictTo []string) (s
 	return finalSQL, args, nil
 }
 
+// splitApplicationDataKey splits the key of an application data filter field, the part after
+// "application_data.", into the application and the key inside its data. The application is empty when
+// the field names none (application_data.theme) or names any application (application_data.*.prefs.color).
+func splitApplicationDataKey(key string) (appID, appKey string) {
+	appID, appKey, named := strings.Cut(key, ".")
+	if !named {
+		return "", key
+	}
+	if appID == constants.AnyApplication {
+		return "", appKey
+	}
+	return appID, appKey
+}
+
+// filterKeyPath returns the path of a filter's attribute key inside the attribute's JSON. A dot
+// separates a complex attribute from its field, so "prefs.color" is the color field of prefs.
+func filterKeyPath(key string) []string {
+	return strings.Split(key, ".")
+}
+
 // likePattern builds the pattern a "contains", "starts with" or "ends with" filter matches
 // against. The operator must be one of co, sw and ew.
 func likePattern(operator, value string) string {
@@ -1630,17 +1644,27 @@ func validateFilterFields(filters []string) error {
 		if len(parts) != 3 {
 			continue
 		}
-		field := parts[0]
+		field := withoutAnyApplication(parts[0])
 		if field == fieldUserID || field == fieldProfileID || filterField.MatchString(field) {
 			continue
 		}
 		return errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.FilterProfile.Code,
 			Message:     errors2.FilterProfile.Message,
-			Description: "Invalid filter key: " + field,
+			Description: "Invalid filter key: " + parts[0],
 		}, http.StatusBadRequest)
 	}
 	return nil
+}
+
+// withoutAnyApplication drops the any-application segment of a filter field, so that
+// application_data.*.prefs.color is checked as application_data.prefs.color. A field that has no such
+// segment is returned as it is.
+func withoutAnyApplication(field string) string {
+	if rest, ok := strings.CutPrefix(field, constants.AnyApplicationFilterPrefix); ok {
+		return constants.ApplicationData + "." + rest
+	}
+	return field
 }
 
 func sanitizeForAlias(input string) string {

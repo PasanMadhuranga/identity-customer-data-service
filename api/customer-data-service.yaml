@@ -74,6 +74,10 @@ paths:
           description: |
             An exact condition, written `<key> <operator> <value>`. Repeat the parameter to
             apply more than one condition, or join several in one value with ` and `.
+            A field of a complex attribute is named by its path, such as `traits.address.city`
+            or `application_data.<application>.prefs.color`. Use `*` as the application,
+            as in `application_data.*.prefs.color`, to match the data of any application;
+            for an application that is not a system application, `*` stands for its own.
 
             Operators are `eq` (equals), `co` (contains) and `sw` (starts with).
           schema:

@@ -143,12 +143,20 @@ func deepCopy(value interface{}) interface{} {
 
 // FilterOnPending reports whether a profile filter field of the organization, such as "traits.tier" or
 // "application_data.<app>.theme", tests an attribute being purged. Such a filter must match no profile, or it
-// would select profiles by the values that reads hide.
+// would select profiles by the values that reads hide. A field on the data of any application, or of no named
+// application ("application_data.theme"), tests the attribute of every application.
 func FilterOnPending(orgID, field string) bool {
+	if key, ok := strings.CutPrefix(field, constants.ApplicationData+"."); ok && !strings.Contains(key, ".") {
+		field = constants.AnyApplicationFilterPrefix + key
+	}
+	anyApplication := strings.HasPrefix(field, constants.AnyApplicationFilterPrefix)
 	for _, attribute := range pendingOf(orgID) {
 		prefix := attribute.scope + "."
 		if attribute.scope == constants.ApplicationData {
 			prefix += attribute.applicationIdentifier + "."
+			if anyApplication {
+				prefix = constants.AnyApplicationFilterPrefix
+			}
 		}
 		name := prefix + strings.Join(attribute.path, ".")
 		if field == name || strings.HasPrefix(field, name+".") {

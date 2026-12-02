@@ -1719,6 +1719,10 @@ func isValidFilterKey(key string) bool {
 		logger.Debug("Empty filter key is not allowed while filtering profiles.")
 		return false
 	}
+	// The any-application segment is the one character outside the pattern that a key may hold.
+	if rest, ok := strings.CutPrefix(key, constants.AnyApplicationFilterPrefix); ok {
+		key = constants.ApplicationData + "." + rest
+	}
 	if !safeIdentifier.MatchString(key) {
 		logger.Debug(fmt.Sprintf("Filter key:%s does not match allowed pattern for filtering profiles.", key))
 		return false

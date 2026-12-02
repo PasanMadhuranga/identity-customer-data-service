@@ -110,10 +110,10 @@ func FilterFuzzyResultsForCaller(ctx context.Context, results []model.FuzzyMatch
 }
 
 // ScopeFiltersToCaller rewrites each application data filter term that names no application
-// (application_data.<key>) to name the caller's (application_data.<callerAppID>.<key>), so
-// that the term cannot select a profile by another application's data. Terms are left as
-// they are when there is no caller application; FilterProfilesForCaller then leaves out
-// every profile they select.
+// (application_data.<key>) or names any application (application_data.*.<key>) to name the
+// caller's (application_data.<callerAppID>.<key>), so that the term cannot select a profile by
+// another application's data. Terms are left as they are when there is no caller application;
+// FilterProfilesForCaller then leaves out every profile they select.
 func ScopeFiltersToCaller(filters []string, callerAppID string) []string {
 	if callerAppID == "" {
 		return filters
@@ -122,7 +122,9 @@ func ScopeFiltersToCaller(filters []string, callerAppID string) []string {
 	scoped := make([]string, 0, len(filters))
 	for _, f := range filters {
 		field, rest, _ := strings.Cut(f, " ")
-		if key, ok := strings.CutPrefix(field, prefix); ok && !strings.Contains(key, ".") {
+		if key, ok := strings.CutPrefix(field, constants.AnyApplicationFilterPrefix); ok {
+			f = fmt.Sprintf("%s%s.%s %s", prefix, callerAppID, key, rest)
+		} else if key, ok := strings.CutPrefix(field, prefix); ok && !strings.Contains(key, ".") {
 			f = fmt.Sprintf("%s%s.%s %s", prefix, callerAppID, key, rest)
 		}
 		scoped = append(scoped, f)

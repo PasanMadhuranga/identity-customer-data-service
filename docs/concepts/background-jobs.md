@@ -7,6 +7,7 @@ The job types today:
 | Type | What it does | Recorded by |
 |---|---|---|
 | `attribute_purge` | Removes the values of deleted schema attributes from the profiles of an organization tree. See [Deleting an attribute](profile-schema.md#deleting-an-attribute). | A schema attribute, scope or schema delete, and the schema sync from IS |
+| `blocking_index_reconcile` | Brings the blocking keys of each sub organization in line with the unification rules that run in it: removes the keys of rules that no longer run there, indexes the rules that run and have no keys, and indexes again a shared rule whose attribute type or method changed. One job per tree, keyed by the primary organization, so changes merge into it. Its progress is the next sub organization, in the order of their IDs. | A change of a shared rule or its sharing policies, of a schema attribute or its sharing policies, of the organization access, or of the organizations of a tree |
 
 ---
 

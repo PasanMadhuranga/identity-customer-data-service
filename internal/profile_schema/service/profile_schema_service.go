@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	appProvider "github.com/wso2/identity-customer-data-service/internal/application/provider"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
@@ -93,7 +94,8 @@ func (s *ProfileSchemaService) AddProfileSchemaAttributesForScope(
 	schemaAttributes []model.ProfileSchemaAttribute,
 	scope string,
 	orgID string,
-) ([]model.ProfileSchemaAttribute, error) {
+) (_ []model.ProfileSchemaAttribute, err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return nil, err
 	}
@@ -505,7 +507,8 @@ func (s *ProfileSchemaService) GetProfileSchemaAttributesByScope(ctx context.Con
 // attribute must be in the scope. A field that the update does not hold keeps its stored value. Sub
 // organizations cannot update attributes.
 func (s *ProfileSchemaService) UpdateProfileSchemaAttributeByID(ctx context.Context,
-	orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) error {
+	orgID string, attributeID string, update model.ProfileSchemaAttributeUpdate, scope string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -605,7 +608,8 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 	ctx context.Context,
 	orgID string,
 	attributeID string,
-) error {
+) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -692,7 +696,8 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	ctx context.Context,
 	orgID string,
 	scope string,
-) error {
+) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -779,7 +784,8 @@ func (s *ProfileSchemaService) GetProfileSchema(ctx context.Context, orgID strin
 }
 
 // DeleteProfileSchema deletes the organization's profile schema. Sub organizations cannot delete it.
-func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID string) error {
+func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if err := suborg.RejectWrite(ctx, orgID); err != nil {
 		return err
 	}
@@ -944,7 +950,8 @@ func matches(attr model.ProfileSchemaAttribute, field, op, val string) bool {
 // SyncProfileSchema fetches the organization's identity attributes from the identity server and stores them,
 // keeping the IDs of attributes already stored. It fails for an organization that inherits its identity
 // attributes.
-func (s *ProfileSchemaService) SyncProfileSchema(ctx context.Context, orgID string) error {
+func (s *ProfileSchemaService) SyncProfileSchema(ctx context.Context, orgID string) (err error) {
+	defer changedOnSuccess(orgID, &err)
 	if source, inherits := identitysource.IsInherited(ctx, orgID); inherits {
 		return errors2.NewClientError(errors2.ErrorMessage{
 			Code:    errors2.InheritedAttributeReadOnly.Code,
@@ -1479,4 +1486,27 @@ func attributeKey(attr model.ProfileSchemaAttribute) string {
 		return attr.AttributeName
 	}
 	return attr.ApplicationIdentifier + "\x00" + attr.AttributeName
+}
+
+// schemaChangeFunc is called after the schema of an organization changes. It is set at startup via
+// RegisterSchemaChangeFunc to avoid import cycles.
+var schemaChangeFunc atomic.Pointer[func(orgID string)]
+
+// RegisterSchemaChangeFunc sets the callback for a change of the schema of an organization. A nil function removes it.
+func RegisterSchemaChangeFunc(fn func(orgID string)) {
+	if fn == nil {
+		schemaChangeFunc.Store(nil)
+		return
+	}
+	schemaChangeFunc.Store(&fn)
+}
+
+// changedOnSuccess reports a change of the schema of the organization when the change succeeded.
+func changedOnSuccess(orgID string, err *error) {
+	if *err != nil {
+		return
+	}
+	if fn := schemaChangeFunc.Load(); fn != nil {
+		(*fn)(orgID)
+	}
 }

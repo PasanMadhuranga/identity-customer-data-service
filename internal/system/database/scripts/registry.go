@@ -140,6 +140,7 @@ func AllQueries() map[string]model.DBQuery {
 		"DeleteBlockingKeysSQL":                DeleteBlockingKeysSQL,
 		"GetProfileIDsWithFiltersBase":         GetProfileIDsWithFiltersBase,
 		"IRCancelRelatedReviewTasks":           IRCancelRelatedReviewTasks,
+		"IRGetBlockingKeyAttributes":           IRGetBlockingKeyAttributes,
 		"IRCountPendingReviewTasks":            IRCountPendingReviewTasks,
 		"IRCountPendingReviewTasksByProfile":   IRCountPendingReviewTasksByProfile,
 		"IRCountProfilesByBlockingKey":         IRCountProfilesByBlockingKey,

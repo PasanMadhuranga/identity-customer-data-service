@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -141,6 +142,7 @@ func CreatePolicy(ctx context.Context, resourceType, resourceID string, initiato
 	if err := store.CreatePolicy(ctx, candidate); err != nil {
 		return nil, err
 	}
+	policyChanged(initiator.OrgID, resourceType, resourceID)
 	resp := ToResponse(candidate)
 	return &resp, nil
 }
@@ -192,6 +194,7 @@ func UpdatePolicy(ctx context.Context, resourceType, resourceID, policyID string
 	if err := store.ReplaceTargets(ctx, p.PolicyID, targets); err != nil {
 		return nil, err
 	}
+	policyChanged(initiator.OrgID, resourceType, resourceID)
 	resp := ToResponse(*p)
 	return &resp, nil
 }
@@ -206,7 +209,21 @@ func DeletePolicy(ctx context.Context, resourceType, resourceID, policyID string
 	if err != nil {
 		return err
 	}
-	return store.DeletePolicy(ctx, p.PolicyID)
+	if err := store.DeletePolicy(ctx, p.PolicyID); err != nil {
+		return err
+	}
+	policyChanged(initiator.OrgID, resourceType, resourceID)
+	return nil
+}
+
+// IsShared reports whether the owning organization has a sharing policy for the resource. It is
+// false when organization management is disabled.
+func IsShared(ctx context.Context, resourceType, resourceID, owningOrgID string) (bool, error) {
+	if !config.OrganizationManagementEnabled() {
+		return false, nil
+	}
+	p, err := store.GetPolicy(ctx, resourceType, resourceID, owningOrgID)
+	return p != nil, err
 }
 
 // DeletePoliciesOfResource deletes all policies of the resource. It does nothing when organization
@@ -403,4 +420,24 @@ func badRequest(msg errors2.ErrorMessage, description string) error {
 		Message:     msg.Message,
 		Description: description,
 	}, http.StatusBadRequest)
+}
+
+// policyChangeFunc is called after a sharing policy is created, updated, or deleted. It is set at
+// startup via RegisterPolicyChangeFunc to avoid import cycles.
+var policyChangeFunc atomic.Pointer[func(ownerOrgID, resourceType, resourceID string)]
+
+// RegisterPolicyChangeFunc sets the callback for a change of the sharing policies of a resource. A nil
+// function removes it.
+func RegisterPolicyChangeFunc(fn func(ownerOrgID, resourceType, resourceID string)) {
+	if fn == nil {
+		policyChangeFunc.Store(nil)
+		return
+	}
+	policyChangeFunc.Store(&fn)
+}
+
+func policyChanged(ownerOrgID, resourceType, resourceID string) {
+	if fn := policyChangeFunc.Load(); fn != nil {
+		(*fn)(ownerOrgID, resourceType, resourceID)
+	}
 }

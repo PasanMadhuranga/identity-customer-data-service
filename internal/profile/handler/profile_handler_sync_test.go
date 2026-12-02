@@ -229,8 +229,8 @@ func TestSyncLeavesOutTheClaimsThatAreNotIdentityAttributes(t *testing.T) {
 }
 
 // With idp.include_identity_claims, an identity claim in the schema is an identity attribute. Once it leaves the
-// schema, the next update drops its stored value instead of failing.
-func TestSyncDropsTheStoredValueOfAnIdentityAttributeThatLeftTheSchema(t *testing.T) {
+// schema, an update of the profile still succeeds; the attribute purge removes the stored value.
+func TestSyncUpdatesAProfileWithTheValueOfAnIdentityAttributeThatLeftTheSchema(t *testing.T) {
 	env := newSyncEnv(t)
 	conf := config.GetCDSRuntime().Config
 	conf.IDP.IncludeIdentityClaims = true
@@ -259,7 +259,7 @@ func TestSyncDropsTheStoredValueOfAnIdentityAttributeThatLeftTheSchema(t *testin
 		emailClaim("new@b.c")))
 
 	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
-	assert.Equal(t, map[string]interface{}{"email": "new@b.c"}, env.findUser(t, "u-1").IdentityAttributes)
+	assert.Equal(t, "new@b.c", env.findUser(t, "u-1").IdentityAttributes["email"])
 }
 
 func TestDeleteUserDeletesTheirProfile(t *testing.T) {

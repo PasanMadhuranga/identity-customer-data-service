@@ -51,6 +51,15 @@ All events result in the same action: a full re-sync of the org's schema from IS
 4. `SyncProfileSchema` fetches the current claim dialects from IS via the Identity Client and reconciles them with the locally stored schema attributes for the org
 5. New attributes are added, changed attributes are updated, removed attributes are deleted
 
+### Claims that are not identity attributes
+
+The identity provider adapter decides which claims become identity attributes. For WSO2 IS:
+
+- The user ID and SCIM meta claims (`userid`, `created`, `modified`, `location`, `resourceType`, `metadata.version`) are always left out. A profile holds them in `user_id` and `meta`.
+- The identity claims (`http://wso2.org/claims/identity/*`, such as `accountLocked` or `lastLoginTime`) hold the state of the account rather than data about the customer. They are left out unless `idp.include_identity_claims` is `true`.
+
+A claim that is left out is deleted from the schema on the next sync, as a claim that IS no longer reports is (see below). The same claims are left out of the profiles in [IS sync](is-sync.md).
+
 The sync is **best-effort** — if it fails, an error is logged but the HTTP response to IS is not affected. IS will retry on the next relevant claim change.
 
 ---

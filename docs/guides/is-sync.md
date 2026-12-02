@@ -59,6 +59,11 @@ attributes of the user from IS (see below), sets the changed claims over them, a
 permanent profile of the user with them. If IS cannot return the user, CDD creates nothing and
 answers 404.
 
+In every event, CDD leaves out the claims that are not identity attributes: the user ID and meta
+claims, and the identity claims unless `idp.include_identity_claims` is `true` (see
+[Schema Sync](schema-sync.md#claims-that-are-not-identity-attributes)). An update that changes only
+such claims, such as `lastLoginTime` on a sign-in, leaves the profile as it is, and creates none.
+
 ---
 
 ### Users without a permanent profile
@@ -74,11 +79,11 @@ permanent profile, CDD reads the user from IS:
    `internal_user_mgt_view`, IS returns 403, and CDD creates no permanent profile.
 2. Reads the user: `GET /t/{org}/scim2/Users/{userId}`.
 3. Maps the SCIM attributes to IS claims with the SCIM claim mappings of the organization, which it
-   caches for five minutes. Group and role memberships are not mapped, and neither are identity
-   claims (`http://wso2.org/claims/identity/*`, such as `accountLocked` or
-   `lastPasswordUpdateTime`), which describe the account rather than the user. SCIM has no way to
-   leave them out of the user, as they share the `urn:scim:wso2:schema` extension with user
-   attributes such as `country`.
+   caches for five minutes. Group and role memberships are not mapped. The claims that are not
+   identity attributes are left out as in the events: the user ID and meta claims, and the identity
+   claims (`http://wso2.org/claims/identity/*`) unless `idp.include_identity_claims` is `true`. SCIM
+   has no way to leave the identity claims out of the user, as they share the
+   `urn:scim:wso2:schema` extension with user attributes such as `country`.
 
 If IS cannot return the user, or the user belongs to a sub organization (CDD cannot read users there
 yet), CDD logs a warning and creates no permanent profile, so it never holds a profile with part of

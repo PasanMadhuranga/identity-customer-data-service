@@ -36,6 +36,9 @@ import (
 	adminConfigModel "github.com/wso2/identity-customer-data-service/internal/admin_config/model"
 	adminConfigStore "github.com/wso2/identity-customer-data-service/internal/admin_config/store"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	profileSchemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
+	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
+	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/audit"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -261,6 +264,127 @@ func (f *b2bFixture) grantAccess(t *testing.T, childOrgs string) string {
 	require.NoError(t, json.Unmarshal(body, &policy))
 	require.NotEmpty(t, policy.ID)
 	return policy.ID
+}
+
+// addAttributes creates schema attributes in the primary organization through the API and returns
+// them. body is the JSON array of the attributes.
+func (f *b2bFixture) addAttributes(t *testing.T, scope, body string) []profileSchemaModel.ProfileSchemaAttribute {
+	t.Helper()
+	status, response := f.callPrimary(t, f.primaryToken, http.MethodPost, "/profile-schema/"+scope, body)
+	require.Equal(t, http.StatusCreated, status, string(response))
+	var attrs []profileSchemaModel.ProfileSchemaAttribute
+	require.NoError(t, json.Unmarshal(response, &attrs))
+	return attrs
+}
+
+// addTraits creates string traits with the names in the primary organization and returns them by name.
+func (f *b2bFixture) addTraits(t *testing.T, names ...string) map[string]profileSchemaModel.ProfileSchemaAttribute {
+	t.Helper()
+	items := make([]string, 0, len(names))
+	for _, name := range names {
+		items = append(items, fmt.Sprintf(`{"attribute_name":%q,"value_type":"string","merge_strategy":"combine"}`,
+			name))
+	}
+	byName := map[string]profileSchemaModel.ProfileSchemaAttribute{}
+	for _, attr := range f.addAttributes(t, constants.Traits, "["+strings.Join(items, ",")+"]") {
+		byName[attr.AttributeName] = attr
+	}
+	return byName
+}
+
+// addIdentityAttribute stores an identity attribute in the primary organization, as the schema sync
+// from the identity server does. The API does not create identity attributes.
+func (f *b2bFixture) addIdentityAttribute(t *testing.T, name string) profileSchemaModel.ProfileSchemaAttribute {
+	t.Helper()
+	return f.storeAttribute(t, constants.IdentityAttributes, name, "")
+}
+
+// addApplicationAttribute stores an application data attribute of the application in the primary
+// organization through the schema store. The API and the schema service check the application in
+// the identity server, which the test does not run.
+func (f *b2bFixture) addApplicationAttribute(t *testing.T, name, appID string) profileSchemaModel.ProfileSchemaAttribute {
+	t.Helper()
+	attr := profileSchemaModel.ProfileSchemaAttribute{
+		OrgID: f.primary.ID, AttributeID: uuid.New().String(), AttributeName: name, ApplicationIdentifier: appID,
+		ValueType: constants.StringDataType, MergeStrategy: "combine", Mutability: constants.MutabilityReadWrite,
+		DisplayName: name,
+	}
+	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(context.Background(),
+		[]profileSchemaModel.ProfileSchemaAttribute{attr}, constants.ApplicationData, f.primary.ID))
+	return attr
+}
+
+func (f *b2bFixture) storeAttribute(t *testing.T, scope, name, appID string) profileSchemaModel.ProfileSchemaAttribute {
+	t.Helper()
+	attr := profileSchemaModel.ProfileSchemaAttribute{
+		OrgID: f.primary.ID, AttributeID: uuid.New().String(), AttributeName: name, ApplicationIdentifier: appID,
+		ValueType: constants.StringDataType, MergeStrategy: "combine", Mutability: constants.MutabilityReadWrite,
+	}
+	_, err := schemaService.GetProfileSchemaService().AddProfileSchemaAttributesForScope(context.Background(),
+		[]profileSchemaModel.ProfileSchemaAttribute{attr}, scope, f.primary.ID)
+	require.NoError(t, err)
+	return attr
+}
+
+// share creates a sharing policy of the resource at resourcePath, for example
+// /profile-schema/traits/{attrID}, and returns its ID.
+func (f *b2bFixture) share(t *testing.T, resourcePath, childOrgs string) string {
+	t.Helper()
+	status, body := f.callPrimary(t, f.primaryToken, http.MethodPost, resourcePath+"/sharing-policies",
+		`{"child_orgs":`+childOrgs+`}`)
+	require.Equal(t, http.StatusCreated, status, string(body))
+	var policy struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(body, &policy))
+	require.NotEmpty(t, policy.ID)
+	return policy.ID
+}
+
+// childSchema returns the effective profile schema of the child organization.
+func (f *b2bFixture) childSchema(t *testing.T, org b2bOrg) profileSchemaModel.ProfileSchema {
+	t.Helper()
+	status, body := f.callChild(t, org, f.childToken(t, org), http.MethodGet, "/profile-schema", "")
+	require.Equal(t, http.StatusOK, status, string(body))
+	var schema profileSchemaModel.ProfileSchema
+	require.NoError(t, json.Unmarshal(body, &schema))
+	return schema
+}
+
+// origins returns the origin of each attribute of the list by attribute name.
+func origins(attrs []profileSchemaModel.ProfileSchemaAttribute) map[string]string {
+	byName := map[string]string{}
+	for _, attr := range attrs {
+		byName[attr.AttributeName] = attr.Origin
+	}
+	return byName
+}
+
+// orgWriteScope is the scope that grantOrgWriteScopes maps the org: write operations to.
+const orgWriteScope = "b2b_org_write"
+
+// grantOrgWriteScopes maps the org: twins of the operations to orgWriteScope, which the tokens of the
+// fixture carry from then on. The shipped configuration maps no org: write operation for the schema
+// or the rules, so this shows the check of the service behind the authorization. The previous
+// configuration is put back when the test ends.
+func (f *b2bFixture) grantOrgWriteScopes(t *testing.T, operations ...string) {
+	t.Helper()
+	previous := config.GetCDSRuntime().Config
+	updated := previous
+	updated.AuthServer.RequiredScopes = make(map[string][]string, len(previous.AuthServer.RequiredScopes))
+	for operation, scopes := range previous.AuthServer.RequiredScopes {
+		updated.AuthServer.RequiredScopes[operation] = scopes
+	}
+	for _, operation := range operations {
+		updated.AuthServer.RequiredScopes["org:"+operation] = []string{orgWriteScope}
+	}
+	config.OverrideCDSRuntime(updated)
+	scopes := f.scopes
+	f.scopes = scopes + " " + orgWriteScope
+	t.Cleanup(func() {
+		config.OverrideCDSRuntime(previous)
+		f.scopes = scopes
+	})
 }
 
 // idpOrg returns the organization as the identity provider reports it.

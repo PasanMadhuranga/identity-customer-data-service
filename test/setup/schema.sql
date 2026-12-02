@@ -349,14 +349,14 @@ CREATE INDEX IF NOT EXISTS idx_resource_sharing_policy_owning_org_type
     ON resource_sharing_policy (owning_org_id, resource_type);
 
 -- Durable background jobs, such as the purge of the values of deleted schema attributes. Each request is one row,
--- in the order of seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree, from
--- the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them after
--- a failure.
+-- in the order of job_seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree,
+-- from the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them
+-- after a failure.
 CREATE TABLE IF NOT EXISTS background_jobs
 (
-    seq              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     job_id           VARCHAR(36) NOT NULL,
     job_type         VARCHAR(64) NOT NULL,
+    job_seq          INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     primary_org_id   VARCHAR(255) NOT NULL,
     initiator_org_id VARCHAR(255) NOT NULL,
     status           VARCHAR(16) NOT NULL DEFAULT 'pending',
@@ -371,4 +371,4 @@ CREATE TABLE IF NOT EXISTS background_jobs
     updated_at       TIMESTAMPTZ NOT NULL,
     CONSTRAINT uq_background_jobs_id UNIQUE (job_id)
 );
-CREATE INDEX IF NOT EXISTS idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, seq);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, job_seq);

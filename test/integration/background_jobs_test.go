@@ -56,7 +56,7 @@ func Test_BackgroundJobLifecycle(t *testing.T) {
 	list, err := jobs.OfTree(ctx, org, jobType)
 	require.NoError(t, err)
 	require.Len(t, list, 2)
-	require.Less(t, list[0].Seq, list[1].Seq)
+	require.Less(t, list[0].JobSeq, list[1].JobSeq)
 	require.Equal(t, "sub-"+org, list[1].InitiatorOrgID)
 
 	now := time.Now().UTC().Add(time.Second)

@@ -280,9 +280,9 @@ BEGIN
     ddl('CREATE INDEX idx_rejection_pairs_org_id_p2 ON rejection_pairs (org_id, profile_id_2)');
     ddl(q'~CREATE TABLE background_jobs
     (
-        seq              NUMBER(19) GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         job_id           VARCHAR2(36 CHAR) NOT NULL,
         job_type         VARCHAR2(64 CHAR) NOT NULL,
+        job_seq          NUMBER(10) GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         primary_org_id   VARCHAR2(255 CHAR) NOT NULL,
         initiator_org_id VARCHAR2(255 CHAR) NOT NULL,
         status           VARCHAR2(16 CHAR) DEFAULT 'pending' NOT NULL,
@@ -297,6 +297,6 @@ BEGIN
         updated_at       TIMESTAMP(6) WITH TIME ZONE NOT NULL,
         CONSTRAINT uq_background_jobs_id UNIQUE (job_id)
     )~');
-    ddl('CREATE INDEX idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, seq)');
+    ddl('CREATE INDEX idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, job_seq)');
 END;
 /

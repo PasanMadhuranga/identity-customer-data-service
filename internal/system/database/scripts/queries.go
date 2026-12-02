@@ -904,41 +904,41 @@ var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
 
 // The statements of the background jobs: durable work, such as the purge of the values of deleted schema
 // attributes, that one node at a time runs under a lease, with its progress stored. Each request is one row, in
-// the order of seq. The rows of a job type that runs in order form one lane for each tree: (job_type,
+// the order of job_seq. The rows of a job type that runs in order form one lane for each tree: (job_type,
 // primary_org_id).
 
-const backgroundJobColumns = `seq, job_id, job_type, primary_org_id, initiator_org_id, status, payload, progress,
+const backgroundJobColumns = `job_id, job_type, job_seq, primary_org_id, initiator_org_id, status, payload, progress,
 	attempts, last_error, not_before, lease_owner, lease_until, created_at, updated_at`
 
-// InsertBackgroundJob records a new pending job. The database gives it the next seq.
+// InsertBackgroundJob records a new pending job. The database gives it the next job_seq.
 var InsertBackgroundJob = newQuery("CDS-JOB-01",
 	`INSERT INTO background_jobs (job_id, job_type, primary_org_id, initiator_org_id, status, payload, attempts,
 	not_before, created_at, updated_at) VALUES ($1, $2, $3, $4, 'pending', $5, 0, $6, $6, $6)`)
 
-// LockBackgroundJobLane locks the pending and running jobs of a type in a tree, in seq order, until the transaction
+// LockBackgroundJobLane locks the pending and running jobs of a type in a tree, in job_seq order, until the transaction
 // ends, so that only one node at a time starts a batch of the lane. The inbuilt database takes its write lock when
 // the transaction begins.
 var LockBackgroundJobLane = newQuery("CDS-JOB-02",
 	`SELECT `+backgroundJobColumns+` FROM background_jobs
 	WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
-	ORDER BY seq FOR UPDATE`,
+	ORDER BY job_seq FOR UPDATE`,
 	`SELECT `+backgroundJobColumns+` FROM background_jobs
 	WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
-	ORDER BY seq`)
+	ORDER BY job_seq`)
 
-// StartBackgroundJobBatch makes the pending jobs of a lane up to seq $3 one batch: they run together.
+// StartBackgroundJobBatch makes the pending jobs of a lane up to job_seq $3 one batch: they run together.
 var StartBackgroundJobBatch = newQuery("CDS-JOB-03",
 	`UPDATE background_jobs SET status = 'running', updated_at = $4
-	WHERE job_type = $1 AND primary_org_id = $2 AND status = 'pending' AND seq <= $3`)
+	WHERE job_type = $1 AND primary_org_id = $2 AND status = 'pending' AND job_seq <= $3`)
 
-// GetBackgroundJobs returns every job, in seq order. A job is removed when it is done, so the table is small.
+// GetBackgroundJobs returns every job, in job_seq order. A job is removed when it is done, so the table is small.
 var GetBackgroundJobs = newQuery("CDS-JOB-04",
-	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY seq`)
+	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY job_seq`)
 
 // GetBackgroundJobsOfTree returns the jobs of a type for the organizations under a primary organization.
 var GetBackgroundJobsOfTree = newQuery("CDS-JOB-05",
 	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE primary_org_id = $1 AND job_type = $2
-	ORDER BY seq`)
+	ORDER BY job_seq`)
 
 // LockBackgroundJob locks a job until the transaction ends.
 var LockBackgroundJob = newQuery("CDS-JOB-06",

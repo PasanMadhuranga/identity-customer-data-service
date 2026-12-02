@@ -199,8 +199,8 @@ func newFakeTree(t *testing.T) *fakeTree {
 		if f.enqueueErr != nil {
 			return jobs.Job{}, f.enqueueErr
 		}
-		seq := int64(len(f.pending) + len(f.batch) + f.runs + 1)
-		job := jobs.Job{Seq: seq, JobID: "job-" + strconv.FormatInt(seq, 10), JobType: jobType,
+		seq := len(f.pending) + len(f.batch) + f.runs + 1
+		job := jobs.Job{JobSeq: seq, JobID: "job-" + strconv.Itoa(seq), JobType: jobType,
 			InitiatorOrgID: initiatorOrgID, PrimaryOrgID: primaryOrgID, Status: jobs.StatusPending, Payload: payload}
 		f.pending = append(f.pending, job)
 		return job, nil

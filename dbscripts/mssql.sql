@@ -305,16 +305,16 @@ CREATE INDEX idx_rejection_pairs_org_id_p2 ON dbo.rejection_pairs (org_id, profi
 END;
 
 -- Durable background jobs, such as the purge of the values of deleted schema attributes. Each request is one row,
--- in the order of seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree, from
--- the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them after
--- a failure.
+-- in the order of job_seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree,
+-- from the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them
+-- after a failure.
 IF OBJECT_ID(N'dbo.background_jobs', N'U') IS NULL
 BEGIN
 CREATE TABLE dbo.background_jobs
 (
-    seq              BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
     job_id           NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL,
     job_type         NVARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    job_seq          INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
     primary_org_id   NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     initiator_org_id NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     status           NVARCHAR(16) COLLATE Latin1_General_100_BIN2 NOT NULL DEFAULT 'pending',
@@ -329,5 +329,5 @@ CREATE TABLE dbo.background_jobs
     updated_at       DATETIME2(6) NOT NULL,
     CONSTRAINT uq_background_jobs_id UNIQUE (job_id)
 );
-CREATE INDEX idx_background_jobs_lane ON dbo.background_jobs (job_type, primary_org_id, status, seq);
+CREATE INDEX idx_background_jobs_lane ON dbo.background_jobs (job_type, primary_org_id, status, job_seq);
 END;

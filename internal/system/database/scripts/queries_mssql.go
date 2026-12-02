@@ -298,7 +298,7 @@ var mssqlStatements = map[string]string{
 		ORDER BY profile_id`,
 	"CDS-JOB-02": `SELECT ` + backgroundJobColumns + ` FROM background_jobs WITH (UPDLOCK, ROWLOCK)
 		WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
-		ORDER BY seq`,
+		ORDER BY job_seq`,
 	"CDS-JOB-06": `SELECT ` + backgroundJobColumns + ` FROM background_jobs WITH (UPDLOCK, ROWLOCK)
 		WHERE job_id = $1`,
 	"CDS-JOB-12": `SELECT CASE WHEN OBJECT_ID(N'dbo.background_jobs', N'U') IS NULL THEN 0 ELSE 1 END AS present`,

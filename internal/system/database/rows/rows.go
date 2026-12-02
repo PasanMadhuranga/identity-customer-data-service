@@ -55,23 +55,6 @@ func Int(row map[string]interface{}, column string) int {
 	}
 }
 
-// Int64 returns the column as an int64, or 0 when it is NULL. It reads the columns that can pass the range of an
-// int32, such as an identity.
-func Int64(row map[string]interface{}, column string) int64 {
-	switch v := row[column].(type) {
-	case int64:
-		return v
-	case int32:
-		return int64(v)
-	case int:
-		return int64(v)
-	case float64:
-		return int64(v)
-	default:
-		return 0
-	}
-}
-
 // Bool returns the column as a bool.
 func Bool(row map[string]interface{}, column string) bool {
 	switch v := row[column].(type) {

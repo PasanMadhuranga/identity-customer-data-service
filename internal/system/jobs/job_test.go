@@ -81,7 +81,7 @@ func TestEachRequestIsAJobInSeqOrder(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 2, "the same request twice makes two jobs")
 	assert.Equal(t, []string{first.JobID, second.JobID}, []string{all[0].JobID, all[1].JobID})
-	assert.Less(t, all[0].Seq, all[1].Seq)
+	assert.Less(t, all[0].JobSeq, all[1].JobSeq)
 	assert.Equal(t, "sub-b", all[1].InitiatorOrgID)
 	assert.Equal(t, "org-a", all[1].PrimaryOrgID)
 	assert.Equal(t, StatusPending, all[1].Status)
@@ -104,9 +104,9 @@ func TestRequestsAtOnceEachMakeAJob(t *testing.T) {
 	all, err := All(ctx)
 	require.NoError(t, err)
 	require.Len(t, all, 8)
-	seqs := map[int64]bool{}
+	seqs := map[int]bool{}
 	for _, job := range all {
-		seqs[job.Seq] = true
+		seqs[job.JobSeq] = true
 	}
 	assert.Len(t, seqs, 8, "each job has its own seq")
 }
@@ -229,8 +229,8 @@ func TestABatchTakesAtMostMaxBatchJobs(t *testing.T) {
 func TestTheHeadOfALaneIsItsOldestRunningJobThenItsOldestPendingJob(t *testing.T) {
 	now := time.Now().UTC()
 	ordered := func(jobType string) bool { return jobType == "ordered" }
-	job := func(seq int64, jobType, tree, status string) Job {
-		return Job{Seq: seq, JobID: strconv.FormatInt(seq, 10), JobType: jobType, PrimaryOrgID: tree, Status: status,
+	job := func(seq int, jobType, tree, status string) Job {
+		return Job{JobSeq: seq, JobID: strconv.Itoa(seq), JobType: jobType, PrimaryOrgID: tree, Status: status,
 			NotBefore: now}
 	}
 	all := make([]Job, 0, 14)
@@ -253,11 +253,11 @@ func TestTheHeadOfALaneIsItsOldestRunningJobThenItsOldestPendingJob(t *testing.T
 	all = append(all, leased, job(13, "ordered", "t3", StatusPending), waiting, job(14, "ordered", "t4", StatusPending))
 
 	found := heads(all, ordered, "node-1", now)
-	seqs := make([]int64, 0, len(found))
+	seqs := make([]int, 0, len(found))
 	for _, head := range found {
-		seqs = append(seqs, head.Seq)
+		seqs = append(seqs, head.JobSeq)
 	}
-	assert.ElementsMatch(t, []int64{3, 6, 8, 9}, seqs,
+	assert.ElementsMatch(t, []int{3, 6, 8, 9}, seqs,
 		"a running batch, the oldest pending job, and each startable job of a parallel type; a lane whose head "+
 			"another node holds or that waits for a retry starts nothing")
 }

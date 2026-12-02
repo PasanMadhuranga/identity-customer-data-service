@@ -19,7 +19,7 @@
 // Package jobs runs durable background jobs: work that outlives the request that asked for it, such as the purge
 // of the values of deleted schema attributes.
 //
-// A job is a row of background_jobs, and each request is one job, in the order of seq. Every node runs the same
+// A job is a row of background_jobs, and each request is one job, in the order of job_seq. Every node runs the same
 // runner. It claims a job under a lease, so one node at a time works on it, and another takes over when the lease
 // ends. The job stores its progress as it goes, so a run that stops resumes where it stopped. A failed run is tried
 // again after a delay that grows with each attempt, and the job stops as failed after the last attempt.
@@ -78,7 +78,7 @@ var MaxBatch = 100
 
 // Job is a row of background_jobs.
 type Job struct {
-	Seq            int64
+	JobSeq         int
 	JobID          string
 	JobType        string
 	PrimaryOrgID   string
@@ -95,7 +95,7 @@ type Job struct {
 	LeaseUntil time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
-	// Batch holds the jobs of a run, in seq order: the job itself first, and for a type that runs in order the
+	// Batch holds the jobs of a run, in job_seq order: the job itself first, and for a type that runs in order the
 	// jobs of the lane that run with it. Only a claimed job has it.
 	Batch []Job
 
@@ -131,12 +131,12 @@ func Enqueue(ctx context.Context, jobType, initiatorOrgID, primaryOrgID, payload
 	return job, nil
 }
 
-// All returns every job, of every type and status, in seq order.
+// All returns every job, of every type and status, in job_seq order.
 func All(ctx context.Context) ([]Job, error) {
 	return query(ctx, scripts.GetBackgroundJobs)
 }
 
-// OfTree returns the jobs of a type for the organizations under a primary organization, in seq order.
+// OfTree returns the jobs of a type for the organizations under a primary organization, in job_seq order.
 func OfTree(ctx context.Context, primaryOrgID, jobType string) ([]Job, error) {
 	return query(ctx, scripts.GetBackgroundJobsOfTree, primaryOrgID, jobType)
 }
@@ -179,8 +179,8 @@ func heads(all []Job, ordered func(jobType string) bool, owner string, now time.
 		if !seen {
 			order = append(order, key)
 		}
-		if !seen || job.Status == StatusRunning && (current.Status != StatusRunning || job.Seq < current.Seq) ||
-			job.Status == current.Status && job.Seq < current.Seq {
+		if !seen || job.Status == StatusRunning && (current.Status != StatusRunning || job.JobSeq < current.JobSeq) ||
+			job.Status == current.Status && job.JobSeq < current.JobSeq {
 			head[key] = job
 		}
 	}
@@ -236,11 +236,11 @@ func claimHead(ctx context.Context, job Job, owner string, now time.Time, lease 
 			return nil, nil
 		}
 		last := lane[min(len(lane), MaxBatch)-1]
-		if err := exec(ctx, scripts.StartBackgroundJobBatch, job.JobType, job.PrimaryOrgID, last.Seq,
+		if err := exec(ctx, scripts.StartBackgroundJobBatch, job.JobType, job.PrimaryOrgID, last.JobSeq,
 			now); err != nil {
 			return nil, err
 		}
-		// A job recorded before the lock and stored after it can have a lower seq than the last. It is in the
+		// A job recorded before the lock and stored after it can have a lower job_seq than the last. It is in the
 		// batch too, and heads it, so the batch is read again.
 		if lane, err = query(ctx, scripts.LockBackgroundJobLane, job.JobType, job.PrimaryOrgID); err != nil {
 			return nil, err
@@ -413,7 +413,7 @@ func query(ctx context.Context, statement dbModel.DBQuery, args ...interface{}) 
 	jobs := make([]Job, 0, len(results))
 	for _, row := range results {
 		jobs = append(jobs, Job{
-			Seq:            rows.Int64(row, "seq"),
+			JobSeq:         rows.Int(row, "job_seq"),
 			JobID:          rows.String(row, "job_id"),
 			JobType:        rows.String(row, "job_type"),
 			PrimaryOrgID:   rows.String(row, "primary_org_id"),

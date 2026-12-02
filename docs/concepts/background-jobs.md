@@ -27,7 +27,7 @@ The runner has no settings. Its timings are fixed: a check every 30 seconds and 
 
 ## Jobs in parallel and in order
 
-Each request is one job, and the database gives each job the next `seq`. Many jobs can have the same type, tree and initiator.
+Each request is one job, and the database gives each job the next `job_seq`. Many jobs can have the same type, tree and initiator.
 
 The handler of a job type says how its jobs run:
 
@@ -90,7 +90,7 @@ The jobs are the rows of `background_jobs`:
 
 | Column | Meaning |
 |---|---|
-| `seq` | The order of the jobs |
+| `job_seq` | The order of the jobs, an `INT` identity |
 | `job_id` | The ID of the job |
 | `job_type` | What the job is |
 | `primary_org_id`, `initiator_org_id` | The tree the job covers, and the organization whose change made it |

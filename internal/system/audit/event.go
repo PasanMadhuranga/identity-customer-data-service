@@ -84,8 +84,7 @@ var (
 	ProfileConsentUpdate = Event{TargetType: TargetProfileConsent, Action: ActionUpdate, IDParam: "profileId"}
 
 	// Profile schema.
-	ProfileSchemaDelete = Event{TargetType: TargetProfileSchema, Action: ActionDelete}
-	ProfileSchemaSync   = Event{TargetType: TargetProfileSchema, Action: ActionSync}
+	ProfileSchemaSync = Event{TargetType: TargetProfileSchema, Action: ActionSync}
 
 	ProfileSchemaAttributeCreate = Event{TargetType: TargetProfileSchemaAttribute, Action: ActionCreate,
 		DetailParams: []string{"scope"}}

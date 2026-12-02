@@ -91,11 +91,9 @@ func TestProfileSchemaRoutes(t *testing.T) {
 
 	requireRoutesRequireAuthentication(t, tenantRouter(service.Route), []route{
 		{http.MethodGet, "/profile-schema"},
-		{http.MethodDelete, "/profile-schema"},
 		{http.MethodPost, "/profile-schema/sync"},
 		{http.MethodPost, "/profile-schema/traits"},
 		{http.MethodGet, "/profile-schema/traits"},
-		{http.MethodDelete, "/profile-schema/traits"},
 		{http.MethodGet, "/profile-schema/traits/a-1"},
 		{http.MethodPut, "/profile-schema/traits/a-1"},
 		{http.MethodDelete, "/profile-schema/traits/a-1"},
@@ -105,6 +103,14 @@ func TestProfileSchemaRoutes(t *testing.T) {
 		{http.MethodPut, "/profile-schema/traits/a-1/sharing-policies/s-1"},
 		{http.MethodDelete, "/profile-schema/traits/a-1/sharing-policies/s-1"},
 	})
+
+	// The schema and its scopes cannot be deleted as a whole; only one attribute at a time.
+	router := tenantRouter(service.Route)
+	for _, path := range []string{"/profile-schema", "/profile-schema/traits"} {
+		t.Run("DELETE "+path+" is not allowed", func(t *testing.T) {
+			assert.Equal(t, http.StatusMethodNotAllowed, send(router, http.MethodDelete, path).Code)
+		})
+	}
 }
 
 func TestUnificationRulesRoutes(t *testing.T) {

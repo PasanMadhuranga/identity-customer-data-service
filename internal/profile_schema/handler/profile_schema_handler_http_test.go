@@ -177,9 +177,7 @@ func TestProfileSchemaHandlersRequireAuthentication(t *testing.T) {
 		{"get an attribute", env.h.GetProfileSchemaAttributeByID, http.MethodGet, ""},
 		{"get a scope", env.h.GetProfileSchemaAttributeForScope, http.MethodGet, ""},
 		{"patch", env.h.PatchProfileSchemaAttributeByID, http.MethodPatch, `{}`},
-		{"delete the schema", env.h.DeleteProfileSchema, http.MethodDelete, ""},
 		{"delete an attribute", env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, ""},
-		{"delete a scope", env.h.DeleteProfileSchemaAttributeForScope, http.MethodDelete, ""},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -207,9 +205,7 @@ func TestProfileSchemaHandlersRefuseAnOrganizationWithoutCDS(t *testing.T) {
 		"get an attribute": env.h.GetProfileSchemaAttributeByID,
 		"get a scope":      env.h.GetProfileSchemaAttributeForScope,
 		"patch":            env.h.PatchProfileSchemaAttributeByID,
-		"delete schema":    env.h.DeleteProfileSchema,
 		"delete attribute": env.h.DeleteProfileSchemaAttributeByID,
-		"delete scope":     env.h.DeleteProfileSchemaAttributeForScope,
 	} {
 		t.Run(name, func(t *testing.T) {
 			recorder := env.call(t, handler, http.MethodPost, env.auth.ValidToken, "", attributeBody("traits.x"), ids)
@@ -387,42 +383,4 @@ func TestDeleteProfileSchemaAttributeById(t *testing.T) {
 	badScope := env.call(t, env.h.DeleteProfileSchemaAttributeByID, http.MethodDelete, env.auth.ValidToken, "", "",
 		map[string]string{"scope": "secrets", "attrID": "x"})
 	assert.Equal(t, http.StatusBadRequest, badScope.Code)
-}
-
-func TestDeleteProfileSchemaAttributeForScope(t *testing.T) {
-	env := newSchemaHandlerEnv(t)
-	env.addTraits(t, "traits.city", "traits.age")
-
-	deleted := env.call(t, env.h.DeleteProfileSchemaAttributeForScope, http.MethodDelete, env.auth.ValidToken, "", "",
-		traitScope())
-	assert.Equal(t, http.StatusNoContent, deleted.Code)
-
-	remaining := env.call(t, env.h.GetProfileSchemaAttributeForScope, http.MethodGet, env.auth.ValidToken, "", "",
-		traitScope())
-	require.Equal(t, http.StatusOK, remaining.Code)
-	var attrs []model.ProfileSchemaAttribute
-	require.NoError(t, json.Unmarshal(remaining.Body.Bytes(), &attrs))
-	assert.Empty(t, attrs)
-
-	identity := env.call(t, env.h.DeleteProfileSchemaAttributeForScope, http.MethodDelete, env.auth.ValidToken, "", "",
-		map[string]string{"scope": constants.IdentityAttributes})
-	assert.Equal(t, http.StatusMethodNotAllowed, identity.Code)
-
-	badScope := env.call(t, env.h.DeleteProfileSchemaAttributeForScope, http.MethodDelete, env.auth.ValidToken, "", "",
-		map[string]string{"scope": "secrets"})
-	assert.Equal(t, http.StatusBadRequest, badScope.Code)
-}
-
-func TestDeleteProfileSchemaRemovesEveryAttribute(t *testing.T) {
-	env := newSchemaHandlerEnv(t)
-	env.addTraits(t, "traits.city")
-
-	deleted := env.call(t, env.h.DeleteProfileSchema, http.MethodDelete, env.auth.ValidToken, "", "", nil)
-	assert.Equal(t, http.StatusNoContent, deleted.Code)
-
-	remaining := env.call(t, env.h.GetProfileSchemaAttributeForScope, http.MethodGet, env.auth.ValidToken, "", "",
-		traitScope())
-	var attrs []model.ProfileSchemaAttribute
-	require.NoError(t, json.Unmarshal(remaining.Body.Bytes(), &attrs))
-	assert.Empty(t, attrs)
 }

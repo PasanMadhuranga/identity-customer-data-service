@@ -19,6 +19,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/identity_resolution/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
+	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 	urModel "github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 )
 
@@ -114,6 +117,23 @@ func FindCandidatesByIndex(
 // Frequency lookups use it too: how common a value is means how many profiles share this
 // key, so indexing and rarity must agree on what "the same value" is.
 func ExactBlockingKey(attrType string, value string) string {
+	return storableKey(normalizeForBlocking(attrType, value))
+}
+
+const hashedKeyPrefix = "sha256:"
+
+// storableKey replaces a key too long for blocking_keys.key_value with its SHA-256 digest.
+// Candidates are scored on their values, not their keys, so only the lookup sees the digest.
+func storableKey(key string) string {
+	if utils.StoredLength(key) <= constants.MaxBlockingKeyValueLength {
+		return key
+	}
+	digest := sha256.Sum256([]byte(key))
+	return hashedKeyPrefix + hex.EncodeToString(digest[:])
+}
+
+// normalizeForBlocking reduces a value as far as the matcher of its attribute type does.
+func normalizeForBlocking(attrType string, value string) string {
 	if strings.TrimSpace(value) == "" {
 		return ""
 	}
@@ -139,6 +159,14 @@ func ExactBlockingKey(attrType string, value string) string {
 // those: it can only ever score on exact equality, so keys that merely bring similar
 // values together would cost index rows and candidate fetches to produce guaranteed zeros.
 func GenerateBlockingKeys(attrType string, method string, attrName string, value string) []model.BlockingKey {
+	keys := deriveBlockingKeys(attrType, method, attrName, value)
+	for i := range keys {
+		keys[i].KeyValue = storableKey(keys[i].KeyValue)
+	}
+	return keys
+}
+
+func deriveBlockingKeys(attrType string, method string, attrName string, value string) []model.BlockingKey {
 	if strings.TrimSpace(value) == "" {
 		return nil
 	}
@@ -147,7 +175,7 @@ func GenerateBlockingKeys(attrType string, method string, attrName string, value
 	fuzzyMatched := method == constants.UnificationMethodFuzzy && constants.FuzzyCapableAttributeTypes[attrType]
 
 	if constants.FuzzyCapableAttributeTypes[attrType] {
-		norm := ExactBlockingKey(attrType, value)
+		norm := normalizeForBlocking(attrType, value)
 		if norm == "" {
 			return nil
 		}
@@ -237,7 +265,7 @@ func GenerateBlockingKeys(attrType string, method string, attrName string, value
 		// matchDate parses before comparing, so "2026-01-02" and "Jan 2, 2026" must share
 		// a key, and matchID lowercases, so "ABC123" and "abc123" must too. Types whose
 		// matcher compares raw values keep the raw value.
-		norm := ExactBlockingKey(attrType, value)
+		norm := normalizeForBlocking(attrType, value)
 		if norm == "" {
 			return nil
 		}

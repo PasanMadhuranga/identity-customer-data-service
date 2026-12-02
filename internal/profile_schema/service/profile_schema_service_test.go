@@ -19,12 +19,16 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 )
 
 func sharedAttribute(id, owner, name, appID string) model.ProfileSchemaAttribute {
@@ -155,5 +159,22 @@ func TestIsShareableAttributeComplexAndSubAttribute(t *testing.T) {
 	city := sharedAttribute("city", "r", "traits.address.city", "")
 	if err := isShareableAttribute(ctx, "r", city); err == nil {
 		t.Error("expected an error for a sub-attribute")
+	}
+}
+
+func TestValidateSchemaAttributeRejectsANameTooLongToStore(t *testing.T) {
+	svc := &ProfileSchemaService{}
+	attr := model.ProfileSchemaAttribute{
+		AttributeName: constants.Traits + "." + strings.Repeat("a", constants.MaxAttributeNameLength),
+		ValueType:     constants.StringDataType,
+	}
+
+	err, valid := svc.validateSchemaAttribute(context.Background(), "org", attr)
+	if valid || err == nil {
+		t.Fatalf("expected an over-long attribute name to be rejected, got valid=%v err=%v", valid, err)
+	}
+	var clientErr *errors2.ClientError
+	if !stderrors.As(err, &clientErr) || clientErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected a 400 client error, got %v", err)
 	}
 }

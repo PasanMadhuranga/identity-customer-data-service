@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -180,6 +181,9 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 		return nil, serverError
 	}
 
+	if err := validateUserID(profileRequest.UserID, errors2.AddProfile); err != nil {
+		return nil, err
+	}
 	err = ValidateProfileAgainstSchema(profileRequest, profileModel.Profile{}, schema, false)
 	if err != nil {
 		return nil, err
@@ -241,6 +245,17 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 
 	logger.Info(fmt.Sprintf("Profile created successfully with profile id: %s", profile.ProfileID))
 	return profileFetched, nil
+}
+
+func validateUserID(userID string, errorMessage errors2.ErrorMessage) error {
+	if utils.StoredLength(userID) > constants.MaxUserIDLength {
+		return errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errorMessage.Code,
+			Message:     errorMessage.Message,
+			Description: fmt.Sprintf("user_id must not exceed %d characters.", constants.MaxUserIDLength),
+		}, http.StatusBadRequest)
+	}
+	return nil
 }
 
 // ValidateProfileAgainstSchema checks that every identity attribute, trait and application data attribute
@@ -693,6 +708,11 @@ func hasExistingValue(v interface{}) bool {
 	return true
 }
 
+// isSafeInteger reports whether v is a whole number within ±MaxSafeInteger.
+func isSafeInteger(v float64) bool {
+	return v == math.Trunc(v) && math.Abs(v) <= constants.MaxSafeInteger
+}
+
 func isValidType(value interface{}, expected string, multiValued bool) bool {
 	// The value is personal data, so the record names only the expected type.
 	log.GetLogger().Debug("Validating value type", log.String("expected", expected))
@@ -736,7 +756,7 @@ func isValidType(value interface{}, expected string, multiValued bool) bool {
 				return false
 			}
 			for _, v := range arr {
-				if num, ok := v.(float64); !ok || num != float64(int(num)) {
+				if num, ok := v.(float64); !ok || !isSafeInteger(num) {
 					return false
 				}
 			}
@@ -744,7 +764,7 @@ func isValidType(value interface{}, expected string, multiValued bool) bool {
 		}
 		switch v := value.(type) {
 		case float64:
-			return v == float64(int(v)) // JSON numbers are float64
+			return isSafeInteger(v)
 		case int:
 			return true
 		default:
@@ -999,6 +1019,9 @@ func writeUnderLock(ctx context.Context, profileID string, orgID string, schema 
 
 		request, err := build(target)
 		if err != nil {
+			return err
+		}
+		if err := validateUserID(request.UserID, errors2.UpdateProfile); err != nil {
 			return err
 		}
 		if err := ValidateProfileAgainstSchema(request, *target, schema, true); err != nil {

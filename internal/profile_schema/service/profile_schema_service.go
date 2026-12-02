@@ -173,6 +173,15 @@ func (s *ProfileSchemaService) validateSchemaAttribute(ctx context.Context, orgI
 	attr model.ProfileSchemaAttribute) (error, bool) {
 	parts := strings.Split(attr.AttributeName, ".")
 	logger := log.GetLogger()
+	if utils.StoredLength(attr.AttributeName) > constants.MaxAttributeNameLength {
+		clientError := errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.InvalidAttribute.Code,
+			Message:     errors2.InvalidAttribute.Message,
+			Description: fmt.Sprintf("Attribute name must not exceed %d characters.", constants.MaxAttributeNameLength),
+		}, http.StatusBadRequest)
+		return clientError, false
+	}
+
 	if len(parts) < 2 {
 		clientError := errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.InvalidAttribute.Code,

@@ -802,6 +802,7 @@ paths:
               properties:
                 attribute_name:
                   type: string
+                  maxLength: 255
                 display_name:
                   type: string
                 value_type:
@@ -2343,6 +2344,7 @@ components:
           example: "e8bf7337-4049-4d92-9545-711894ab2af3"
         user_id:
           type: string
+          maxLength: 255
           example: "40497337-e8bf-4d92-9545-711894ab2af3"
       required:
         - profile_id
@@ -2372,10 +2374,12 @@ components:
       properties:
         rule_name:
           type: string
+          maxLength: 255
           description: Descriptive name for the rule
           example: "email based"
         property_name:
           type: string
+          maxLength: 128
           description: |
             Path of the profile attribute to unify on. The attribute has to be in the profile
             schema and cannot be complex. `user_id`, `identity_attributes.user_id` and
@@ -2383,6 +2387,7 @@ components:
           example: "identity_attributes.email"
         priority:
           type: integer
+          format: int32
           description: Priority of the rule (lower number = higher priority)
           example: 1
         is_active:
@@ -2453,6 +2458,7 @@ components:
       properties:
         priority:
           type: integer
+          format: int32
           description: Priority of the rule (lower number = higher priority)
           example: 1
         is_active:
@@ -2581,6 +2587,7 @@ components:
       properties:
         category_name:
           type: string
+          maxLength: 255
           example: User behavior analytics
         purpose:
           type: string
@@ -2664,6 +2671,7 @@ components:
           description: Generated when omitted.
         attribute_name:
           type: string
+          maxLength: 255
           description: Name of the attribute, for example `traits.city`.
           example: traits.city
         scope:
@@ -2673,6 +2681,9 @@ components:
           type: string
         value_type:
           type: string
+          description: |
+            An `integer` value must be a whole number between -9007199254740991 and 9007199254740991
+            (2^53 - 1), the range in which a JSON number holds every integer exactly.
           enum: [string, integer, decimal, boolean, date_time, date, complex, epoch]
         merge_strategy:
           type: string
@@ -2827,6 +2838,7 @@ components:
           type: boolean
         system_applications:
           type: array
+          description: Stored as one JSON array, which must not exceed 500 characters.
           items:
             type: string
         auto_merge_enabled:
@@ -2841,6 +2853,7 @@ components:
           type: boolean
         cors_allowed_origins:
           type: array
+          description: Stored as one JSON array, which must not exceed 500 characters.
           items:
             type: string
         temporary_profile_retention_days:

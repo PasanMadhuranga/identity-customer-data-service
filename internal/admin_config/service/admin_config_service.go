@@ -298,6 +298,9 @@ func (a AdminConfigService) UpdateAdminConfig(ctx context.Context,
 		return err
 	}
 	updatedConfig.CORSAllowedOrigins = validatedOrigins
+	if err := validateSystemApplications(updatedConfig.SystemApplications); err != nil {
+		return err
+	}
 
 	isCDSEnabledInitialState := a.IsCDSEnabled(ctx, org.ID)
 	isInitialSchemaSyncDoneInitialState := a.IsInitialSchemaSyncDone(ctx, org.ID)

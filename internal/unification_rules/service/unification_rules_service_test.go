@@ -18,10 +18,15 @@
 package service
 
 import (
+	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
+	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 )
 
@@ -96,5 +101,62 @@ func TestResolveSharedRuleStatesFarthestOwnerWins(t *testing.T) {
 	got := statesOf(resolveSharedRuleStates(refs, rules, nil, properties, properties))
 	if got["primary-rule"] != shareModel.StateActive || got["a-rule"] != shareModel.StateConflicted {
 		t.Fatalf("expected the rule of the primary organization to win, got %v", got)
+	}
+}
+
+func TestValidateNewRule(t *testing.T) {
+	validRule := model.UnificationRule{RuleName: "email based", PropertyName: "traits.email", Priority: 1}
+	tests := []struct {
+		name    string
+		change  func(*model.UnificationRule)
+		wantErr bool
+	}{
+		{"a valid rule", func(*model.UnificationRule) {}, false},
+		{"the longest rule name", func(r *model.UnificationRule) {
+			r.RuleName = strings.Repeat("r", constants.MaxRuleNameLength)
+		}, false},
+		{"a rule name that is too long", func(r *model.UnificationRule) {
+			r.RuleName = strings.Repeat("r", constants.MaxRuleNameLength+1)
+		}, true},
+		{"the longest property name", func(r *model.UnificationRule) {
+			r.PropertyName = "traits." + strings.Repeat("p", constants.MaxBlockingKeyAttributeNameLength-len("traits."))
+		}, false},
+		{"a property name too long for the blocking keys", func(r *model.UnificationRule) {
+			r.PropertyName = "traits." + strings.Repeat("p", constants.MaxBlockingKeyAttributeNameLength)
+		}, true},
+		{"the lowest priority", func(r *model.UnificationRule) { r.Priority = constants.MinRulePriority }, false},
+		{"the highest priority", func(r *model.UnificationRule) { r.Priority = constants.MaxRulePriority }, false},
+		{"a priority above the column", func(r *model.UnificationRule) {
+			r.Priority = constants.MaxRulePriority + 1
+		}, true},
+		{"a priority below the column", func(r *model.UnificationRule) {
+			r.Priority = constants.MinRulePriority - 1
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := validRule
+			tt.change(&rule)
+			err := validateNewRule(rule)
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("validateNewRule() = %v, want no error", err)
+				}
+				return
+			}
+			var clientErr *errors2.ClientError
+			if !errors.As(err, &clientErr) || clientErr.StatusCode != http.StatusBadRequest ||
+				clientErr.Code != errors2.AddUnificationRule.Code {
+				t.Fatalf("validateNewRule() = %v, want a 400 %s error", err, errors2.AddUnificationRule.Code)
+			}
+		})
+	}
+}
+
+func TestValidatePriorityUsesTheGivenErrorCode(t *testing.T) {
+	var clientErr *errors2.ClientError
+	err := validatePriority(constants.MaxRulePriority+1, errors2.UpdateUnificationRule)
+	if !errors.As(err, &clientErr) || clientErr.Code != errors2.UpdateUnificationRule.Code {
+		t.Fatalf("validatePriority() = %v, want a %s error", err, errors2.UpdateUnificationRule.Code)
 	}
 }

@@ -157,7 +157,6 @@ func AllQueries() map[string]model.DBQuery {
 		"IRInsertRejectionPair":                IRInsertRejectionPair,
 		"IRInsertReviewTask":                   IRInsertReviewTask,
 		"IRMirrorReviewTaskExists":             IRMirrorReviewTaskExists,
-		"IRRepointRejectionPairs":              IRRepointRejectionPairs,
 		"IRUpdateMirrorReviewTask":             IRUpdateMirrorReviewTask,
 		"IRUpdateReviewTaskStatus":             IRUpdateReviewTaskStatus,
 		"IRLockReviewTask":                     IRLockReviewTask,

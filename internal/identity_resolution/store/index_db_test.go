@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -251,25 +252,101 @@ func TestProfilesOfAnOrganizationArePagedByID(t *testing.T) {
 	assert.Empty(t, other, "profiles are per organization")
 }
 
-func TestARejectionIsMovedToTheMaster(t *testing.T) {
+// addChild stores a profile merged into master.
+func (e *indexEnv) addChild(t *testing.T, id, master string) {
+	t.Helper()
+	now := time.Now().UTC()
+	require.NoError(t, profileStore.InsertProfile(e.ctx, e.orgID, profileModel.Profile{
+		ProfileID:          id,
+		OrgID:              e.orgID,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		Traits:             map[string]interface{}{},
+		IdentityAttributes: map[string]interface{}{},
+		ProfileStatus:      &profileModel.ProfileStatus{ReferenceProfileID: master},
+	}))
+}
+
+func (e *indexEnv) reject(t *testing.T, a, b, by string, score float64, breakdown map[string]float64) {
+	t.Helper()
+	require.NoError(t, InsertRejectionPair(e.ctx, e.orgID, a, b, by, score, breakdown))
+}
+
+// TestARejectionIsReadThroughTheMasters covers rejections recorded before a merge. A rejection stays on
+// the two profiles an administrator compared, and each side is read as the master it belongs to now.
+func TestARejectionIsReadThroughTheMasters(t *testing.T) {
 	env := newIndexEnv(t)
-	require.NoError(t, InsertRejectionPair(env.ctx, env.orgID, "p-2", "p-1", "admin", 0.8,
-		map[string]float64{"traits.city": 0.8}))
-
-	require.NoError(t, RepointRejectionPairs(env.ctx, env.orgID, "p-2", "master"))
-
-	moved, err := GetRejectionsForProfile(env.ctx, env.orgID, "master")
-	require.NoError(t, err)
-	require.Contains(t, moved, "p-1")
-	assert.InDelta(t, 0.8, moved["p-1"].MatchScore, 1e-9)
-	assert.Equal(t, map[string]float64{"traits.city": 0.8}, moved["p-1"].ScoreBreakdown)
-	old, err := GetRejectionsForProfile(env.ctx, env.orgID, "p-2")
-	require.NoError(t, err)
-	assert.Empty(t, old)
-
-	for _, args := range [][2]string{{"", "master"}, {"p-2", ""}, {"p-1", "p-1"}} {
-		assert.NoError(t, RepointRejectionPairs(env.ctx, env.orgID, args[0], args[1]), "nothing to move: %v", args)
+	for _, id := range []string{"p", "x", "mx"} {
+		env.addProfile(t, id, "Colombo", id+"@b.c")
 	}
+	env.addChild(t, "a", "p")
+	env.addChild(t, "x2", "mx")
+	env.reject(t, "a", "x", "admin", 0.8, map[string]float64{"traits.name": 1.0})
+	env.reject(t, "p", "x", "admin", 0.9, map[string]float64{"traits.phone": 1.0})
+	env.reject(t, "a", "x2", "admin", 0.6, map[string]float64{"traits.city": 1.0})
+	env.reject(t, "a", "p", "admin", 0.7, map[string]float64{"traits.city": 1.0})
+
+	ofP, err := GetRejectionsForProfile(env.ctx, env.orgID, "p")
+	require.NoError(t, err)
+	assert.Len(t, ofP, 2, "a rejection between a master and its own child is overridden by their merge")
+	require.Contains(t, ofP, "x", "the rejection of the child holds for its master")
+	assert.InDelta(t, 0.9, ofP["x"].MatchScore, 1e-9)
+	assert.Equal(t, map[string]float64{"traits.name": 1.0, "traits.phone": 1.0}, ofP["x"].ScoreBreakdown,
+		"two rejections of the same pair keep the evidence of both")
+	require.Contains(t, ofP, "mx", "the other side is read as its master too")
+	assert.InDelta(t, 0.6, ofP["mx"].MatchScore, 1e-9)
+
+	ofX, err := GetRejectionsForProfile(env.ctx, env.orgID, "x")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p"}, keysOf(ofX), "the profile on the other side finds the master")
+	assert.Equal(t, "p", ofX["p"].OtherProfileID)
+
+	ofMX, err := GetRejectionsForProfile(env.ctx, env.orgID, "mx")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"p"}, keysOf(ofMX))
+}
+
+// TestTheRejectionsOfADeletedChildMoveToItsMaster covers a child deleted while its master stays.
+func TestTheRejectionsOfADeletedChildMoveToItsMaster(t *testing.T) {
+	env := newIndexEnv(t)
+	for _, id := range []string{"p", "x", "y"} {
+		env.addProfile(t, id, "Colombo", id+"@b.c")
+	}
+	env.addChild(t, "a", "p")
+	env.addChild(t, "b", "p")
+	env.reject(t, "a", "x", "first", 0.8, map[string]float64{"traits.name": 1.0})
+	env.reject(t, "x", "p", "second", 0.9, map[string]float64{"traits.phone": 1.0})
+	env.reject(t, "a", "y", "third", 0.7, map[string]float64{"traits.city": 1.0})
+	env.reject(t, "a", "b", "fourth", 0.7, map[string]float64{"traits.city": 1.0})
+
+	require.NoError(t, MoveRejectionsToMaster(env.ctx, env.orgID, "a", "p"))
+
+	var rows int
+	require.NoError(t, env.db.QueryRow(
+		`SELECT COUNT(*) FROM rejection_pairs WHERE profile_id_1 = 'a' OR profile_id_2 = 'a'`).Scan(&rows))
+	assert.Zero(t, rows, "the deleted child names no rejection")
+	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM rejection_pairs`).Scan(&rows))
+	assert.Equal(t, 2, rows, "one row for each pair, and none between two profiles of the same master")
+
+	ofP, err := GetRejectionsForProfile(env.ctx, env.orgID, "p")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"x", "y"}, keysOf(ofP))
+	assert.InDelta(t, 0.9, ofP["x"].MatchScore, 1e-9)
+	assert.Equal(t, map[string]float64{"traits.name": 1.0, "traits.phone": 1.0}, ofP["x"].ScoreBreakdown)
+	assert.InDelta(t, 0.7, ofP["y"].MatchScore, 1e-9)
+
+	for _, args := range [][2]string{{"", "p"}, {"a", ""}, {"p", "p"}, {"b", "p"}} {
+		assert.NoError(t, MoveRejectionsToMaster(env.ctx, env.orgID, args[0], args[1]), "nothing to move: %v", args)
+	}
+}
+
+func keysOf(rejections map[string]model.Rejection) []string {
+	out := make([]string, 0, len(rejections))
+	for key := range rejections {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func TestReviewTasksAreListedNewestFirstAndKeepTheirExplanation(t *testing.T) {

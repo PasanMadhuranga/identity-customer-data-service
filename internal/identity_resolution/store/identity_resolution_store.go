@@ -633,84 +633,155 @@ func DeleteRejectionPairsForProfile(ctx context.Context, orgID, profileID string
 	return nil
 }
 
-// GetRejectionsForProfile returns every rejection involving the profile, keyed by the
-// profile on the other side of the pair, with the evidence each decision was made against.
-func GetRejectionsForProfile(ctx context.Context, orgID, profileID string) (map[string]model.Rejection, error) {
-	logger := log.GetLogger()
+// rejectionRow is a stored rejection, with the master each side belongs to now.
+type rejectionRow struct {
+	first, second             string
+	firstMaster, secondMaster string
+	rejectedBy                string
+	evidence                  model.Rejection
+}
 
+// loadRejectionRows returns the rejections that name the profile or one of its children.
+func loadRejectionRows(ctx context.Context, orgID, profileID string) ([]rejectionRow, error) {
 	dbClient, err := provider.NewDBProvider().GetDBClient()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = dbClient.Close() }()
 
-	query := scripts.IRGetRejectionsForProfile
-	results, err := dbClient.ExecuteQueryContext(ctx, query, orgID, profileID)
+	results, err := dbClient.ExecuteQueryContext(ctx, scripts.IRGetRejectionsForProfile, orgID, profileID)
 	if err != nil {
-		logger.Warn(fmt.Sprintf("Store: failed to load rejections for '%s'", profileID), log.Error(err))
+		log.GetLogger().Warn(fmt.Sprintf("Store: failed to load rejections for '%s'", profileID), log.Error(err))
 		return nil, err
 	}
 
-	rejections := make(map[string]model.Rejection, len(results))
-	for _, row := range results {
-		first := fmt.Sprintf("%v", row["profile_id_1"])
-		second := fmt.Sprintf("%v", row["profile_id_2"])
-
-		other := second
-		if second == profileID {
-			other = first
+	rows := make([]rejectionRow, 0, len(results))
+	for _, result := range results {
+		row := rejectionRow{
+			first:      columnString(result["profile_id_1"]),
+			second:     columnString(result["profile_id_2"]),
+			rejectedBy: columnString(result["rejected_by"]),
 		}
-		if other == profileID {
-			continue
-		}
-
-		rejection := model.Rejection{OtherProfileID: other}
-
-		rejection.MatchScore = scanScore(row["match_score"])
-
-		switch raw := row["score_breakdown"].(type) {
+		row.firstMaster = masterOf(row.first, result["status_1"], result["reference_1"])
+		row.secondMaster = masterOf(row.second, result["status_2"], result["reference_2"])
+		row.evidence.MatchScore = scanScore(result["match_score"])
+		switch raw := result["score_breakdown"].(type) {
 		case []byte:
-			_ = json.Unmarshal(raw, &rejection.ScoreBreakdown)
+			_ = json.Unmarshal(raw, &row.evidence.ScoreBreakdown)
 		case string:
-			_ = json.Unmarshal([]byte(raw), &rejection.ScoreBreakdown)
+			_ = json.Unmarshal([]byte(raw), &row.evidence.ScoreBreakdown)
 		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
 
-		rejections[other] = rejection
+// masterOf returns the master a profile belongs to: its reference profile when it was merged into
+// one, and the profile itself otherwise.
+func masterOf(profileID string, status, reference interface{}) string {
+	if columnString(status) == constants.MergedTo {
+		if master := columnString(reference); master != "" {
+			return master
+		}
+	}
+	return profileID
+}
+
+func columnString(value interface{}) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case []byte:
+		return string(v)
+	case string:
+		return v
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// GetRejectionsForProfile returns the rejections of a profile and its children, keyed by the master
+// the other profile of each pair belongs to now, with the evidence each decision was made against.
+//
+// A rejection stays on the two profiles an administrator compared. A merge does not move it: each
+// side is read as the master it belongs to when the rejection is read, so a decision about a profile
+// that has since become a child holds for its master, whichever way the merge went. Several
+// rejections against the same master are combined, and a pair whose two sides now belong to the same
+// master is left out, as a merge of the two overrides it.
+func GetRejectionsForProfile(ctx context.Context, orgID, profileID string) (map[string]model.Rejection, error) {
+	rows, err := loadRejectionRows(ctx, orgID, profileID)
+	if err != nil {
+		return nil, err
 	}
 
+	rejections := make(map[string]model.Rejection, len(rows))
+	for _, row := range rows {
+		ownMaster, other := row.firstMaster, row.secondMaster
+		if row.second == profileID || row.secondMaster == profileID {
+			ownMaster, other = row.secondMaster, row.firstMaster
+		}
+		if other == ownMaster || other == profileID {
+			continue
+		}
+		evidence := row.evidence
+		evidence.OtherProfileID = other
+		if existing, ok := rejections[other]; ok {
+			evidence = existing.Combine(evidence)
+		}
+		rejections[other] = evidence
+	}
 	return rejections, nil
 }
 
-// RepointRejectionPairs moves every rejection involving fromProfileID onto toProfileID.
-//
-// A rejection is keyed by profile ID, but a profile stops being the addressable entity once
-// it is merged into a master. Without this the admin's "these are different people"
-// decision is silently orphaned and the same pair is proposed again through the master.
-// Rows that would name the master on both sides are left alone rather than made
-// self-referential.
-func RepointRejectionPairs(ctx context.Context, orgID, fromProfileID, toProfileID string) error {
-	logger := log.GetLogger()
-
-	if fromProfileID == "" || toProfileID == "" || fromProfileID == toProfileID {
+// MoveRejectionsToMaster moves the rejections of a child onto its master, for a child that is
+// deleted while its master stays: the child's data lives on in the master, and so does what an
+// administrator decided about it. A rejection the master already has against the same profile keeps
+// the evidence of both. Run it in a transaction, which rolls back a move that fails part way.
+func MoveRejectionsToMaster(ctx context.Context, orgID, childID, masterID string) error {
+	if childID == "" || masterID == "" || childID == masterID {
 		return nil
 	}
-
-	dbClient, err := provider.NewDBProvider().GetDBClient()
+	childRows, err := loadRejectionRows(ctx, orgID, childID)
 	if err != nil {
-		return errors2.NewServerError(errors2.ErrorMessage{
-			Code:        errors2.IRReviewTaskFailed.Code,
-			Message:     errors2.IRReviewTaskFailed.Message,
-			Description: "Failed to connect to database for rejection pair repointing.",
-		}, err)
-	}
-	defer func() { _ = dbClient.Close() }()
-
-	query := scripts.IRRepointRejectionPairs
-	if _, err := dbClient.ExecuteQueryContext(ctx, query, orgID, fromProfileID, toProfileID); err != nil {
-		logger.Warn(fmt.Sprintf("Store: failed to repoint rejection pairs from '%s' to '%s'",
-			fromProfileID, toProfileID), log.Error(err))
 		return err
 	}
+	if len(childRows) == 0 {
+		return nil
+	}
+	masterRows, err := loadRejectionRows(ctx, orgID, masterID)
+	if err != nil {
+		return err
+	}
+	// The master's own rejections, keyed by the profile on the other side.
+	held := map[string]rejectionRow{}
+	for _, row := range masterRows {
+		switch masterID {
+		case row.first:
+			held[row.second] = row
+		case row.second:
+			held[row.first] = row
+		}
+	}
 
-	return nil
+	for _, row := range childRows {
+		other, otherMaster := row.second, row.secondMaster
+		if row.second == childID {
+			other, otherMaster = row.first, row.firstMaster
+		}
+		if other == masterID || otherMaster == masterID {
+			continue
+		}
+		evidence, rejectedBy := row.evidence, row.rejectedBy
+		if existing, ok := held[other]; ok {
+			if existing.evidence.MatchScore >= evidence.MatchScore {
+				rejectedBy = existing.rejectedBy
+			}
+			evidence = existing.evidence.Combine(evidence)
+		}
+		if err := InsertRejectionPair(ctx, orgID, masterID, other, rejectedBy, evidence.MatchScore,
+			evidence.ScoreBreakdown); err != nil {
+			return err
+		}
+	}
+	return DeleteRejectionPairsForProfile(ctx, orgID, childID)
 }

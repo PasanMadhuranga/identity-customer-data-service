@@ -157,7 +157,9 @@ A rejected pair is put back in front of an administrator only when the new evalu
 
 The second row of the left column matters because of how scoring works: the waterfall takes its score from the first rule that agrees, so a *lower-priority* rule newly agreeing adds real corroboration without moving the number at all. It is also the only way back for a pair rejected at a similarity of 1.0, which cannot rise further.
 
-Rejections follow their profiles. A merge repoints a rejection from the merged-away profile onto the surviving master, and deleting a profile removes its rejections.
+Rejections follow their profiles through merges. A rejection stays on the two profiles the administrator compared, and each side is read as the master it belongs to now, whichever profile of a merge survived as the master. A master is therefore checked against the rejections of all its child profiles. When several rejections name the same pair of masters, the strongest similarity and each rule's strongest score count, so only evidence stronger than all of them reopens the pair. A rejection between two profiles that were later merged no longer applies.
+
+Deleting a child profile whose master stays moves its rejections onto the master. Deleting a master, together with its child profiles, removes their rejections.
 
 ---
 

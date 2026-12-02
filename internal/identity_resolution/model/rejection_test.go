@@ -164,3 +164,33 @@ func TestNewlyAgreeing(t *testing.T) {
 		t.Error("a pair rejected at full similarity came back on the same evidence")
 	}
 }
+
+// TestCombine covers two rejections that now name the same pair of masters. The administrator
+// turned the pair down on both, so neither one's evidence can count as new.
+func TestCombine(t *testing.T) {
+	byName := Rejection{OtherProfileID: "x", MatchScore: 0.8,
+		ScoreBreakdown: map[string]float64{"traits.name": 1.0, "traits.email": 0.0}}
+	byPhone := Rejection{MatchScore: 0.9,
+		ScoreBreakdown: map[string]float64{"traits.phone": 1.0, "traits.email": 0.2}}
+
+	combined := byName.Combine(byPhone)
+
+	if combined.OtherProfileID != "x" || combined.MatchScore != 0.9 {
+		t.Errorf("Combine = %+v, want the other profile x and the stronger score 0.9", combined)
+	}
+	want := map[string]float64{"traits.name": 1.0, "traits.phone": 1.0, "traits.email": 0.2}
+	for property, score := range want {
+		if combined.ScoreBreakdown[property] != score {
+			t.Errorf("rule %s = %v, want %v: each rule keeps its strongest score", property,
+				combined.ScoreBreakdown[property], score)
+		}
+	}
+	// A name match was already seen on one rejection, so it is not new evidence for the pair.
+	if combined.ShouldReconsider(0.9, map[string]float64{"traits.name": 1.0, "traits.phone": 1.0}, 0.75) {
+		t.Error("evidence the administrator saw on one of the two rejections reopened the pair")
+	}
+
+	if legacy := (Rejection{}).Combine(Rejection{}); legacy.ScoreBreakdown != nil {
+		t.Errorf("two rejections without evidence combined into %v, want none", legacy.ScoreBreakdown)
+	}
+}

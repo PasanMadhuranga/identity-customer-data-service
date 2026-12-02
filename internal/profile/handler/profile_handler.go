@@ -1085,9 +1085,15 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 				return
 			}
 			if existingProfile != nil {
+				identityAttributes, err := withIdentityClaims(ctx, org.ID, existingProfile.IdentityAttributes,
+					identityClaims)
+				if err != nil {
+					utils.HandleError(writer, err)
+					return
+				}
 				profileRequest := model.ProfileRequest{
 					UserID:             profileSync.UserID,
-					IdentityAttributes: withIdentityClaims(existingProfile.IdentityAttributes, identityClaims),
+					IdentityAttributes: identityAttributes,
 					Traits:             existingProfile.Traits,
 					ApplicationData:    profileService.WideAppDataMap(existingProfile.ApplicationData),
 				}
@@ -1174,19 +1180,16 @@ func (ph *ProfileHandler) SyncProfile(writer http.ResponseWriter, request *http.
 				}
 			} else {
 				audit.SetTargetID(ctx, existingProfile.ProfileID)
-				// Update identity attributes based on claim URIs
-				if existingProfile.IdentityAttributes == nil {
-					existingProfile.IdentityAttributes = make(map[string]interface{})
-				}
-
-				for claimURI, value := range identityClaims {
-					attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-					setNestedMapValue(existingProfile.IdentityAttributes, attributeKeyPath, value)
+				identityAttributes, err := withIdentityClaims(ctx, org.ID, existingProfile.IdentityAttributes,
+					identityClaims)
+				if err != nil {
+					utils.HandleError(writer, err)
+					return
 				}
 
 				profileRequest := model.ProfileRequest{
 					UserID:             existingProfile.UserID,
-					IdentityAttributes: existingProfile.IdentityAttributes,
+					IdentityAttributes: identityAttributes,
 					Traits:             existingProfile.Traits,
 					ApplicationData:    profileService.WideAppDataMap(existingProfile.ApplicationData),
 				}
@@ -1574,14 +1577,18 @@ func makeAnonymousProfilePermanent(ctx context.Context, profilesService profileS
 
 	logger.Debug("Attaching a user and their attributes to the anonymous profile.",
 		log.String(log.KeyProfileID, anonymousProfile.ProfileID), log.String(log.KeyUserID, userID))
+	identityAttributes, err := withIdentityClaims(ctx, org.ID, anonymousProfile.IdentityAttributes, userClaims)
+	if err != nil {
+		return userFetched, err
+	}
 	profileRequest := model.ProfileRequest{
 		UserID:             userID,
-		IdentityAttributes: withIdentityClaims(anonymousProfile.IdentityAttributes, userClaims),
+		IdentityAttributes: identityAttributes,
 		Traits:             anonymousProfile.Traits,
 		ApplicationData:    profileService.WideAppDataMap(anonymousProfile.ApplicationData),
 	}
 	audit.SetTargetID(ctx, auditTargetOf(anonymousProfile))
-	_, err := profilesService.LinkProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
+	_, err = profilesService.LinkProfile(ctx, anonymousProfile.ProfileID, org.ID, profileRequest)
 	return userFetched, err
 }
 
@@ -1657,16 +1664,42 @@ func fetchUserClaims(ctx context.Context, org orgModel.Ref, userID string) (map[
 	return claims, userFetched
 }
 
-// withIdentityClaims returns the identity attributes with the identity claims set over them, each claim
-// under the last segment of its URI.
-func withIdentityClaims(identityAttributes, identityClaims map[string]interface{}) map[string]interface{} {
+// withIdentityClaims sets the identity claims over the identity attributes, each under the last segment of
+// its URI and in the value type of its attribute. A cleared claim removes the attribute.
+func withIdentityClaims(ctx context.Context, orgID string,
+	identityAttributes, identityClaims map[string]interface{}) (map[string]interface{}, error) {
+	claimsByKey := make(map[string]interface{}, len(identityClaims))
+	for claimURI, value := range identityClaims {
+		claimsByKey[extractClaimKeyFromLocalURI(claimURI)] = value
+	}
+	typedClaims, err := profileService.TypedIdentityClaims(ctx, orgID, claimsByKey)
+	if err != nil {
+		return nil, err
+	}
 	if identityAttributes == nil {
 		identityAttributes = make(map[string]interface{})
 	}
-	for claimURI, value := range identityClaims {
-		setNestedMapValue(identityAttributes, extractClaimKeyFromLocalURI(claimURI), value)
+	for key, value := range typedClaims {
+		if value == nil {
+			deleteNestedMapValue(identityAttributes, key)
+			continue
+		}
+		setNestedMapValue(identityAttributes, key, value)
 	}
-	return identityAttributes
+	return identityAttributes, nil
+}
+
+func deleteNestedMapValue(m map[string]interface{}, path string) {
+	parts := strings.Split(path, ".")
+	current := m
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := current[part].(map[string]interface{})
+		if !ok {
+			return
+		}
+		current = next
+	}
+	delete(current, parts[len(parts)-1])
 }
 
 // isLinkedByAnotherRequest reports whether a link failed because a different user has the profile.
@@ -1691,10 +1724,9 @@ func createProfileForUserIfMissing(ctx context.Context, profilesService profileS
 		audit.SetTargetID(ctx, existingProfile.ProfileID)
 		return nil
 	}
-	identityAttributes := make(map[string]interface{})
-	for claimURI, value := range identityClaims {
-		attributeKeyPath := extractClaimKeyFromLocalURI(claimURI)
-		setNestedMapValue(identityAttributes, attributeKeyPath, value)
+	identityAttributes, err := withIdentityClaims(ctx, orgID, nil, identityClaims)
+	if err != nil {
+		return err
 	}
 	profileRequest := model.ProfileRequest{
 		UserID:             userID,

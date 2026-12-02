@@ -1073,13 +1073,12 @@ func lockWriteTarget(ctx context.Context, orgID string, found *profileModel.Prof
 
 // loadProfileSchemaForUpdate loads the profile schema of the organization to validate a write.
 func loadProfileSchemaForUpdate(ctx context.Context, profileID string, orgID string) (model.ProfileSchema, error) {
-	var schema model.ProfileSchema
 	rawSchema, err := schemaService.GetProfileSchemaService().GetProfileSchema(ctx, orgID)
 	if err != nil {
-		return schema, err
+		return model.ProfileSchema{}, err
 	}
-	schemaBytes, _ := json.Marshal(rawSchema)
-	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+	schema, err := decodeProfileSchema(rawSchema)
+	if err != nil {
 		errMsg := fmt.Sprintf("Invalid schema format for profile: %s while validating for profile update.",
 			profileID)
 		log.GetLogger().Debug(errMsg, log.Error(err))
@@ -1090,6 +1089,16 @@ func loadProfileSchemaForUpdate(ctx context.Context, profileID string, orgID str
 		}, err)
 	}
 	return schema, nil
+}
+
+func decodeProfileSchema(rawSchema map[string]interface{}) (model.ProfileSchema, error) {
+	var schema model.ProfileSchema
+	schemaBytes, err := json.Marshal(rawSchema)
+	if err != nil {
+		return schema, err
+	}
+	err = json.Unmarshal(schemaBytes, &schema)
+	return schema, err
 }
 
 // enqueueAfterUpdate queues a written profile for unification when the write changed what the

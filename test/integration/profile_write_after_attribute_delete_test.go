@@ -95,3 +95,88 @@ func Test_ProfileWritesAfterTraitDelete(t *testing.T) {
 	require.ErrorAs(t, err, &clientErr, "a write to the deleted trait itself is still refused")
 	require.Contains(t, clientErr.ErrorMessage.Description, "not defined in schema")
 }
+
+// Test_ProfileWritesAfterSubAttributeRemove checks that a removed sub-attribute's value doesn't block object writes.
+func Test_ProfileWritesAfterSubAttributeRemove(t *testing.T) {
+	org := setup.TestOrg(t, fmt.Sprintf("write-after-sub-attribute-remove-%d", time.Now().UnixNano()))
+	ctx := context.Background()
+	profileSvc := profileService.GetProfilesService()
+	profileSchemaSvc := schemaService.GetProfileSchemaService()
+
+	attribute := func(name, valueType string) profileSchema.ProfileSchemaAttribute {
+		return profileSchema.ProfileSchemaAttribute{
+			OrgID:         org.ID,
+			AttributeID:   uuid.New().String(),
+			AttributeName: name,
+			ValueType:     valueType,
+			MergeStrategy: "overwrite",
+			Mutability:    constants.MutabilityReadWrite,
+		}
+	}
+	city := attribute("traits.address.city", constants.StringDataType)
+	zip := attribute("traits.address.zip", constants.StringDataType)
+	_, err := profileSchemaSvc.AddProfileSchemaAttributesForScope(ctx,
+		[]profileSchema.ProfileSchemaAttribute{city, zip}, constants.Traits, org.ID)
+	require.NoError(t, err)
+	address := attribute("traits.address", constants.ComplexDataType)
+	address.SubAttributes = []profileSchema.SubAttribute{
+		{AttributeID: city.AttributeID, AttributeName: city.AttributeName},
+		{AttributeID: zip.AttributeID, AttributeName: zip.AttributeName},
+	}
+	_, err = profileSchemaSvc.AddProfileSchemaAttributesForScope(ctx,
+		[]profileSchema.ProfileSchemaAttribute{address}, constants.Traits, org.ID)
+	require.NoError(t, err)
+
+	created, err := profileSvc.CreateProfile(ctx, profileModel.ProfileRequest{
+		Traits: map[string]any{"address": map[string]any{"city": "Colombo", "zip": "100"}},
+	}, org.ID)
+	require.NoError(t, err)
+
+	cityOnly := []profileSchema.SubAttribute{{AttributeID: city.AttributeID, AttributeName: city.AttributeName}}
+	require.NoError(t, profileSchemaSvc.UpdateProfileSchemaAttributeByID(ctx, org.ID, address.AttributeID,
+		profileSchema.ProfileSchemaAttributeUpdate{
+			AttributeName: &address.AttributeName,
+			ValueType:     &address.ValueType,
+			MergeStrategy: &address.MergeStrategy,
+			Mutability:    &address.Mutability,
+			SubAttributes: &cityOnly,
+		}, constants.Traits))
+
+	patchCity := func(value string) error {
+		_, err := profileSvc.PatchProfile(ctx, created.ProfileID, org.ID, profileModel.ProfilePatchRequest{
+			Traits: map[string]any{"address": map[string]any{"city": value}}})
+		return err
+	}
+	storedAddress := func() map[string]any {
+		stored, err := profileSvc.GetProfile(ctx, created.ProfileID, org.ID)
+		require.NoError(t, err)
+		addr, ok := stored.Traits["address"].(map[string]any)
+		require.True(t, ok, "address must be an object, got %#v", stored.Traits["address"])
+		return addr
+	}
+
+	require.NoError(t, patchCity("Kandy"),
+		"a patch of address.city must not be refused for the removed sub-attribute's stored value")
+	addr := storedAddress()
+	require.Equal(t, "Kandy", addr["city"])
+	require.Equal(t, "100", addr["zip"], "removing a sub-attribute from its parent purges no value")
+
+	addr["city"] = "Matara"
+	_, err = profileSvc.ReplaceProfile(ctx, created.ProfileID, org.ID, profileModel.ProfileUpdateRequest{
+		Traits: map[string]any{"address": addr}})
+	require.NoError(t, err, "a replace that sends the stored address back with a new city must not be refused")
+	require.Equal(t, "Matara", storedAddress()["city"])
+
+	_, err = profileSvc.PatchProfile(ctx, created.ProfileID, org.ID, profileModel.ProfilePatchRequest{
+		Traits: map[string]any{"address": map[string]any{"zip": "200"}}})
+	var clientErr *errors2.ClientError
+	require.ErrorAs(t, err, &clientErr, "a change to the removed sub-attribute itself is still refused")
+	require.Contains(t, clientErr.ErrorMessage.Description, "not defined in schema")
+
+	require.NoError(t, profileSchemaSvc.DeleteProfileSchemaAttributeByID(ctx, org.ID, zip.AttributeID,
+		constants.Traits))
+
+	require.NoError(t, patchCity("Galle"),
+		"a patch of address.city must not be refused for the deleted sub-attribute's value")
+	require.Equal(t, "Galle", storedAddress()["city"])
+}

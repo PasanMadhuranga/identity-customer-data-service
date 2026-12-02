@@ -291,6 +291,113 @@ func TestValidateProfileAgainstSchemaChecksEveryValueOnCreate(t *testing.T) {
 	assert.Contains(t, clientError.Description, "not defined in schema")
 }
 
+// staleSubValueSchema drops address.street and prefs.font, retypes address.zip to integer and narrows address.country.
+func staleSubValueSchema(multiValued bool) schemaModel.ProfileSchema {
+	address := schemaAttr("traits.address", constants.ComplexDataType, constants.MutabilityReadWrite)
+	address.MultiValued = multiValued
+	address.SubAttributes = []schemaModel.SubAttribute{
+		{AttributeID: "city", AttributeName: "traits.address.city"},
+		{AttributeID: "zip", AttributeName: "traits.address.zip"},
+		{AttributeID: "country", AttributeName: "traits.address.country"},
+		{AttributeID: "verified", AttributeName: "traits.address.verified"},
+	}
+	country := schemaAttr("traits.address.country", constants.StringDataType, constants.MutabilityReadWrite)
+	country.CanonicalValues = []schemaModel.CanonicalValue{{Value: "LK"}}
+	prefs := schemaAttr("application_data.prefs", constants.ComplexDataType, constants.MutabilityReadWrite)
+	prefs.SubAttributes = []schemaModel.SubAttribute{
+		{AttributeID: "theme", AttributeName: "application_data.prefs.theme"},
+	}
+	return schemaModel.ProfileSchema{
+		Traits: []schemaModel.ProfileSchemaAttribute{
+			address, country,
+			schemaAttr("traits.address.city", constants.StringDataType, constants.MutabilityReadWrite),
+			schemaAttr("traits.address.zip", constants.IntegerDataType, constants.MutabilityReadWrite),
+			schemaAttr("traits.address.verified", constants.BooleanDataType, constants.MutabilityReadOnly),
+		},
+		ApplicationData: map[string][]schemaModel.ProfileSchemaAttribute{
+			"app-1": {prefs,
+				schemaAttr("application_data.prefs.theme", constants.StringDataType, constants.MutabilityReadWrite)},
+		},
+	}
+}
+
+func TestValidateProfileAgainstSchemaSkipsUnchangedStoredSubValuesOnUpdate(t *testing.T) {
+	require.NoError(t, log.Init("ERROR"))
+	type obj = map[string]interface{}
+	type list = []interface{}
+	stale := func(city string) obj {
+		return obj{"city": city, "street": "Main", "zip": "100", "country": "IN"}
+	}
+	withChange := func(key string, val interface{}) obj {
+		o := stale("Kandy")
+		o[key] = val
+		return o
+	}
+
+	tests := []struct {
+		name         string
+		multiValued  bool
+		stored, sent interface{}
+		want         string
+	}{
+		{"another sub-attribute changed, the stale ones left as stored",
+			false, stale("Colombo"), stale("Kandy"), ""},
+		{"a removed sub-attribute changed",
+			false, stale("Colombo"), withChange("street", "Side"), "'address.street' not defined in schema"},
+		{"a removed sub-attribute sent where none was stored",
+			false, obj{"city": "Colombo"}, obj{"city": "Kandy", "street": "Main"},
+			"'address.street' not defined in schema"},
+		{"a retyped sub-attribute changed",
+			false, stale("Colombo"), withChange("zip", "200"), "'address.zip': type mismatch"},
+		{"a sub-attribute with narrowed canonical values changed",
+			false, stale("Colombo"), withChange("country", "US"), "'address.country': value not in canonical values"},
+		{"a read-only sub-attribute left as stored in a changed object",
+			false, obj{"city": "Colombo", "verified": true}, obj{"city": "Kandy", "verified": true}, "read-only"},
+		{"an item changed, an item with stale values left as stored at the same position",
+			true, list{obj{"city": "Colombo"}, stale("Galle")}, list{obj{"city": "Kandy"}, stale("Galle")}, ""},
+		{"items reordered, so an item with stale values is at a new position",
+			true, list{stale("Galle"), obj{"city": "Kandy"}}, list{obj{"city": "Kandy"}, stale("Galle")},
+			"'address[1]."},
+		{"an item with a read-only sub-attribute left as stored",
+			true, list{obj{"city": "Colombo", "verified": true}, obj{"city": "Kandy"}},
+			list{obj{"city": "Colombo", "verified": true}, obj{"city": "Galle"}}, ""},
+		{"a read-only sub-attribute left on an item whose other values changed",
+			true, list{obj{"city": "Colombo", "verified": true}}, list{obj{"city": "Galle", "verified": true}},
+			"read-only"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := profileModel.Profile{Traits: obj{"address": tc.stored}}
+			err := ValidateProfileAgainstSchema(profileModel.ProfileRequest{Traits: obj{"address": tc.sent}},
+				existing, staleSubValueSchema(tc.multiValued), true)
+
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			clientError := requireProfileClientError(t, err)
+			assert.Contains(t, clientError.Description, tc.want)
+		})
+	}
+}
+
+func TestValidateProfileAgainstSchemaSkipsUnchangedStoredAppDataSubValuesOnUpdate(t *testing.T) {
+	require.NoError(t, log.Init("ERROR"))
+	existing := profileModel.Profile{ApplicationData: []profileModel.ApplicationData{{
+		AppID:           "app-1",
+		AppSpecificData: map[string]interface{}{"prefs": map[string]interface{}{"theme": "dark", "font": "serif"}},
+	}}}
+	write := func(prefs map[string]interface{}) error {
+		return ValidateProfileAgainstSchema(profileModel.ProfileRequest{ApplicationData: map[string]interface{}{
+			"app-1": map[string]interface{}{"prefs": prefs}}}, existing, staleSubValueSchema(false), true)
+	}
+
+	assert.NoError(t, write(map[string]interface{}{"theme": "light", "font": "serif"}),
+		"a removed sub-attribute left as stored must not block a change to another one")
+	clientError := requireProfileClientError(t, write(map[string]interface{}{"theme": "light", "font": "mono"}))
+	assert.Contains(t, clientError.Description, "'app-1.prefs.font' not defined in schema")
+}
+
 func TestValuesEqualForMutabilityTreatsEqualNumbersAsEqual(t *testing.T) {
 	assert.True(t, valuesEqualForMutability(1, int64(1)))
 	assert.True(t, valuesEqualForMutability(int32(2), 2))

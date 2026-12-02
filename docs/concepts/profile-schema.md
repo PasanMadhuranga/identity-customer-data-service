@@ -100,6 +100,17 @@ Deleting an attribute removes it from the schema at once. Its values on the prof
 
 An identity attribute that the identity server stops reporting is deleted and purged the same way. If the identity server reports it again before the purge is done, the purge is cancelled and the values stay, since the identity server owns them. The purge stops at the next profile: no profile loses a value once the cancel is stored. Each cancel locks the purge and reads it again before it changes it, so two syncs that cancel different attributes at once both take effect.
 
+Removing a sub-attribute from the `sub_attributes` of its object attribute records no purge. Its values stay on the profiles, and reads show them, until the sub-attribute itself is deleted. A merge leaves them out of the merged profile, as it does the values of every attribute the schema no longer defines.
+
+### Writes to a profile that holds values the schema no longer allows
+
+A profile can hold values that the schema no longer allows: values of a deleted attribute until its purge is done, and values of a sub-attribute removed from its object attribute, of an attribute whose value type was changed, or of one whose canonical values were narrowed. A profile update keeps these values, and does not check a value that it leaves as stored, so they do not block a write to the rest of the profile:
+
+- A value is left as stored when the write sends the same value for the attribute, or for the sub-attribute in the same object. A `PATCH` merges the stored profile into the request, so it sends every value it does not change.
+- A new or changed value is checked against the current schema, and refused if the schema does not allow it.
+- A read-only sub-attribute is skipped only when the whole object that holds it is unchanged. A write that changes another value of the object and keeps the read-only value is refused.
+- In a multi-valued object attribute, each item is compared with the stored item at the same position. A write that removes or reorders items, and so sends a stored value at a new position, is checked as if the value were new.
+
 ### How a purge runs
 
 The [background job runner](background-jobs.md#the-runner) starts the purge, holds its lease, stores its progress and retries it after a failure. The purge itself:

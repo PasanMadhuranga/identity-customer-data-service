@@ -228,7 +228,7 @@ func TestListingDoesNotSelectAProfileByAValueItDidNotConsentToShare(t *testing.T
 	env.consentTo(t, consented.ProfileID, analytics)
 
 	filters := []string{"traits.city eq Colombo"}
-	profiles, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, 10, nil)
+	profiles, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, nil, 10, nil)
 	require.NoError(t, err)
 	require.Len(t, profiles, 2, "both profiles hold the value")
 
@@ -239,6 +239,52 @@ func TestListingDoesNotSelectAProfileByAValueItDidNotConsentToShare(t *testing.T
 	assert.Contains(t, byID, consented.ProfileID)
 	assert.NotContains(t, byID, notConsented.ProfileID,
 		"the listing would otherwise tell the caller a value the profile does not share")
+}
+
+// A listing requires, for each term the caller could read only with a profile's consent, that the
+// profile consented to a requested category that grants the term.
+func TestListingConsentRequiresACategoryThatGrantsEachTerm(t *testing.T) {
+	env := newProfileEnv(t)
+	analytics := env.addCategoryWith(t, "Analytics", traitAttribute("city"))
+	require.NoError(t, consentStore.AddConsentCategory(env.ctx, env.orgID, consentModel.ConsentCategory{
+		CategoryName:       "Identity Data",
+		CategoryIdentifier: uuid.New().String(),
+		OrgID:              env.orgID,
+		Purpose:            "profiling",
+		IsMandatory:        true,
+	}))
+
+	tests := []struct {
+		name       string
+		consentIDs []string
+		filters    []string
+		want       [][]string
+	}{
+		{"no filters", []string{analytics}, nil, nil},
+		{"profile and user ids", []string{analytics}, []string{"user_id eq u", "profile_id sw p"}, nil},
+		{"a trait a requested category grants", []string{analytics}, []string{"traits.city eq Colombo"},
+			[][]string{{analytics}}},
+		{"a field of that trait", []string{analytics}, []string{"traits.city.name eq Colombo"},
+			[][]string{{analytics}}},
+		{"an identity attribute, which the mandatory category grants", nil,
+			[]string{"identity_attributes.email eq a@b.c"}, nil},
+		{"a trait no category grants", []string{analytics}, []string{"traits.age eq 3"}, [][]string{{}}},
+		{"a granted trait without its category requested", nil, []string{"traits.city eq Colombo"},
+			[][]string{{}}},
+		{"another application's data", []string{analytics}, []string{"application_data.other-app.theme eq dark"},
+			[][]string{{}}},
+		{"one group per term that needs consent", []string{analytics},
+			[]string{"traits.city eq Colombo", "identity_attributes.email eq a@b.c", "user_id eq u",
+				"traits.age eq 3"},
+			[][]string{{analytics}, {}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ListingConsent(env.ctx, env.orgID, "client-x", tt.consentIDs, tt.filters)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestListingKeepsOnlyTheCallersApplicationData(t *testing.T) {

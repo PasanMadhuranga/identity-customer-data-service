@@ -206,7 +206,7 @@ func TestFilteredListByTraitIdentityAndIDs(t *testing.T) {
 	galle := env.createWithCity(t, "Galle")
 
 	list := func(filters ...string) []string {
-		page, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, 10, nil)
+		page, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, nil, 10, nil)
 		require.NoError(t, err)
 		ids := make([]string, 0, len(page))
 		for _, profile := range page {

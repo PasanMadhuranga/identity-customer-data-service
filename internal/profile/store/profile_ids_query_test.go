@@ -128,6 +128,171 @@ func Test_buildProfileIDsQuery(t *testing.T) {
 	}
 }
 
+// A field inside a complex attribute, such as the color of an application's prefs data group, is a
+// path into the attribute's object, not one key whose name holds a dot.
+func Test_buildProfileIDsQuery_FieldOfAComplexAttribute(t *testing.T) {
+	filters := []string{
+		"application_data.app-1.prefs.color eq red",
+		"application_data.app-1.prefs.color sw re",
+		"traits.address.city eq Colombo",
+		"traits.address.city co olo",
+	}
+	const base = "SELECT DISTINCT p.profile_id FROM profiles p LEFT JOIN profile_reference r " +
+		"ON p.profile_id = r.profile_id\n" +
+		"                INNER JOIN application_data a_app_1\n" +
+		"                  ON a_app_1.profile_id = p.profile_id AND a_app_1.app_id = $2\n"
+	const tail = " AND r.profile_status = 'REFERENCE_PROFILE'"
+	const prefsColor = `'$."app_specific_data"."prefs"."color"'`
+	plainArgs := []interface{}{"org-1", "app-1", "red", "re%", "Colombo", "%olo%"}
+
+	cases := map[string]struct {
+		conditions []string
+		args       []interface{}
+	}{
+		database.TypePostgres: {
+			conditions: []string{
+				`p.org_id = $1`,
+				`a_app_1.application_data @> $3::jsonb`,
+				`a_app_1.application_data -> 'app_specific_data' -> 'prefs' ->> 'color' ILIKE $4`,
+				`p.traits @> $5::jsonb`,
+				`p.traits -> 'address' ->> 'city' ILIKE $6`,
+			},
+			args: []interface{}{"org-1", "app-1", `{"app_specific_data": {"prefs": {"color": "red"}}}`, "re%",
+				`{"address": {"city": "Colombo"}}`, "%olo%"},
+		},
+		database.TypeSQLite: {
+			conditions: []string{
+				`p.org_id = $1`,
+				`json_extract(a_app_1.application_data, '$."app_specific_data"."prefs"."color"') = $3`,
+				`json_extract(a_app_1.application_data, '$."app_specific_data"."prefs"."color"') LIKE $4`,
+				`json_extract(p.traits, '$."address"."city"') = $5`,
+				`json_extract(p.traits, '$."address"."city"') LIKE $6`,
+			},
+			args: plainArgs,
+		},
+		database.TypeMySQL: {
+			conditions: []string{
+				`p.org_id = $1`,
+				`JSON_UNQUOTE(JSON_EXTRACT(a_app_1.application_data, '$."app_specific_data"."prefs"."color"')) = $3`,
+				`JSON_UNQUOTE(JSON_EXTRACT(a_app_1.application_data, '$."app_specific_data"."prefs"."color"')) LIKE $4`,
+				`JSON_UNQUOTE(JSON_EXTRACT(p.traits, '$."address"."city"')) = $5`,
+				`JSON_UNQUOTE(JSON_EXTRACT(p.traits, '$."address"."city"')) LIKE $6`,
+			},
+			args: plainArgs,
+		},
+		database.TypeMSSQL: {
+			conditions: []string{
+				`p.org_id = $1`,
+				`JSON_VALUE(NULLIF(a_app_1.application_data, N'null'), ` + prefsColor + `) = $3`,
+				`JSON_VALUE(NULLIF(a_app_1.application_data, N'null'), ` + prefsColor + `) LIKE $4`,
+				`JSON_VALUE(NULLIF(p.traits, N'null'), '$."address"."city"') = $5`,
+				`JSON_VALUE(NULLIF(p.traits, N'null'), '$."address"."city"') LIKE $6`,
+			},
+			args: plainArgs,
+		},
+		database.TypeOracle: {
+			conditions: []string{
+				`p.org_id = $1`,
+				`JSON_VALUE(a_app_1.application_data, '$."app_specific_data"."prefs"."color"') = $3`,
+				`JSON_VALUE(a_app_1.application_data, '$."app_specific_data"."prefs"."color"') LIKE $4`,
+				`JSON_VALUE(p.traits, '$."address"."city"') = $5`,
+				`JSON_VALUE(p.traits, '$."address"."city"') LIKE $6`,
+			},
+			args: plainArgs,
+		},
+	}
+
+	for dbType, want := range cases {
+		t.Run(dbType, func(t *testing.T) {
+			gotSQL, gotArgs, err := buildProfileIDsQuery(dbType, "org-1", filters, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			expected := base + "WHERE " + strings.Join(want.conditions, " AND ") + tail
+			if gotSQL != expected {
+				t.Errorf("unexpected statement.\nexpected: %s\n     got: %s", expected, gotSQL)
+			}
+			if !reflect.DeepEqual(gotArgs, want.args) {
+				t.Errorf("unexpected arguments.\nexpected: %#v\n     got: %#v", want.args, gotArgs)
+			}
+		})
+	}
+}
+
+// application_data.*.<key> names any application, as application_data.<key> does, so it joins the
+// data of every application and reads the key as a path inside it.
+func Test_buildProfileIDsQuery_AnyApplication(t *testing.T) {
+	filters := []string{"application_data.*.prefs.color eq red", "application_data.*.prefs.color co ed"}
+	const base = "SELECT DISTINCT p.profile_id FROM profiles p LEFT JOIN profile_reference r " +
+		"ON p.profile_id = r.profile_id INNER JOIN application_data a ON a.profile_id = p.profile_id\n"
+	const tail = " AND r.profile_status = 'REFERENCE_PROFILE'"
+	const path = `'$."app_specific_data"."prefs"."color"'`
+	plainArgs := []interface{}{"org-1", "red", "%ed%"}
+
+	cases := map[string]struct {
+		conditions []string
+		args       []interface{}
+	}{
+		database.TypePostgres: {
+			conditions: []string{`a.application_data @> $2::jsonb`,
+				`a.application_data -> 'app_specific_data' -> 'prefs' ->> 'color' ILIKE $3`},
+			args: []interface{}{"org-1", `{"app_specific_data": {"prefs": {"color": "red"}}}`, "%ed%"},
+		},
+		database.TypeSQLite: {
+			conditions: []string{`json_extract(a.application_data, ` + path + `) = $2`,
+				`json_extract(a.application_data, ` + path + `) LIKE $3`},
+			args: plainArgs,
+		},
+		database.TypeMySQL: {
+			conditions: []string{`JSON_UNQUOTE(JSON_EXTRACT(a.application_data, ` + path + `)) = $2`,
+				`JSON_UNQUOTE(JSON_EXTRACT(a.application_data, ` + path + `)) LIKE $3`},
+			args: plainArgs,
+		},
+		database.TypeMSSQL: {
+			conditions: []string{`JSON_VALUE(NULLIF(a.application_data, N'null'), ` + path + `) = $2`,
+				`JSON_VALUE(NULLIF(a.application_data, N'null'), ` + path + `) LIKE $3`},
+			args: plainArgs,
+		},
+		database.TypeOracle: {
+			conditions: []string{`JSON_VALUE(a.application_data, ` + path + `) = $2`,
+				`JSON_VALUE(a.application_data, ` + path + `) LIKE $3`},
+			args: plainArgs,
+		},
+	}
+
+	for dbType, want := range cases {
+		t.Run(dbType, func(t *testing.T) {
+			gotSQL, gotArgs, err := buildProfileIDsQuery(dbType, "org-1", filters, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			expected := base + "WHERE p.org_id = $1 AND " + strings.Join(want.conditions, " AND ") + tail
+			if gotSQL != expected {
+				t.Errorf("unexpected statement.\nexpected: %s\n     got: %s", expected, gotSQL)
+			}
+			if !reflect.DeepEqual(gotArgs, want.args) {
+				t.Errorf("unexpected arguments.\nexpected: %#v\n     got: %#v", want.args, gotArgs)
+			}
+		})
+	}
+}
+
+func Test_splitApplicationDataKey(t *testing.T) {
+	for key, want := range map[string][2]string{
+		"theme":             {"", "theme"},
+		"app-1.theme":       {"app-1", "theme"},
+		"app-1.prefs.color": {"app-1", "prefs.color"},
+		"*.prefs.color":     {"", "prefs.color"},
+	} {
+		appID, appKey := splitApplicationDataKey(key)
+		if appID != want[0] || appKey != want[1] {
+			t.Errorf("splitApplicationDataKey(%q) = %q, %q; want %q, %q", key, appID, appKey, want[0], want[1])
+		}
+	}
+}
+
 func Test_buildProfileIDsQuery_BindsInOrderOfAppearanceOnMySQL(t *testing.T) {
 	gotSQL, gotArgs, err := buildProfileIDsQuery(database.TypeMySQL, "org-1", profileIDsFilters,
 		[]string{"id-a", "id-b"})
@@ -178,7 +343,8 @@ func Test_buildProfileIDsQuery_Rejects(t *testing.T) {
 
 	t.Run("a key that could break the statement, on every datasource", func(t *testing.T) {
 		for _, dbType := range allDatasources {
-			for _, filter := range []string{"traits.a'b eq x", "traits.a'b co x", "application_data.app-1.a'b eq x"} {
+			for _, filter := range []string{"traits.a'b eq x", "traits.a'b co x", "application_data.app-1.a'b eq x",
+				"application_data.app-1.prefs..color eq x", "traits.address. co x"} {
 				if _, _, err := buildProfileIDsQuery(dbType, "org-1", []string{filter}, nil); err == nil {
 					t.Errorf("%s: expected an error for %q", dbType, filter)
 				}

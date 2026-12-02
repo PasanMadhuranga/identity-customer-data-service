@@ -123,6 +123,13 @@ const NotBeforeClaim = "nbf"
 // FilterRegex matches the identifiers that are safe to use as filter fields and JSON keys in queries.
 const FilterRegex = `^[a-zA-Z0-9._-]+$`
 
+// AnyApplication stands for the application in a filter field on the data of any application, such as
+// application_data.*.prefs.color. Elsewhere the segment after application_data names the application.
+const AnyApplication = "*"
+
+// AnyApplicationFilterPrefix starts a filter field on the data of any application.
+const AnyApplicationFilterPrefix = ApplicationData + "." + AnyApplication + "."
+
 // MaxAttributeDisplayNameLength is the maximum length of a generated attribute display name.
 const MaxAttributeDisplayNameLength = 50
 

@@ -93,6 +93,11 @@ func TestFilterOnPendingMatchesTheAttributeAndItsSubAttributes(t *testing.T) {
 		"traits.addresses":                false,
 		"application_data.app-1.theme":    true,
 		"application_data.app-2.theme":    false,
+		"application_data.*.theme":        true,
+		"application_data.*.theme.dark":   true,
+		"application_data.theme":          true,
+		"application_data.*.mode":         false,
+		"application_data.mode":           false,
 		"identity_attributes.address.zip": false,
 	} {
 		assert.Equal(t, want, FilterOnPending("org-a", field), field)

@@ -135,7 +135,7 @@ func TestProfileIDsRefuseAFieldThatCouldBreakTheQuery(t *testing.T) {
 	_, err := profileStore.GetProfileIDsWithFilters(env.ctx, env.orgID,
 		[]string{"traits.city'; DROP TABLE profiles; -- eq x"}, nil)
 	_ = requireStatus(t, err, 400)
-	_, _, err = profileStore.GetAllProfilesWithFilter(env.ctx, env.orgID, []string{"traits.a'b eq x"}, 10, nil)
+	_, _, err = profileStore.GetAllProfilesWithFilter(env.ctx, env.orgID, []string{"traits.a'b eq x"}, nil, 10, nil)
 	_ = requireStatus(t, err, 400)
 }
 

@@ -30,6 +30,7 @@ func TestScopeFiltersToCaller(t *testing.T) {
 	filters := []string{
 		"application_data.device_id eq d1",
 		"application_data.other-app.device_id eq d2",
+		"application_data.*.prefs.color eq red",
 		"traits.interests co read ing",
 		"user_id eq u1",
 	}
@@ -37,6 +38,7 @@ func TestScopeFiltersToCaller(t *testing.T) {
 	assert.Equal(t, []string{
 		"application_data.crm.device_id eq d1",
 		"application_data.other-app.device_id eq d2",
+		"application_data.crm.prefs.color eq red",
 		"traits.interests co read ing",
 		"user_id eq u1",
 	}, ScopeFiltersToCaller(filters, "crm"))
@@ -67,6 +69,7 @@ func TestFiltersVisible(t *testing.T) {
 		{"caller's application data not consented", []string{"application_data.crm.scores eq 1"}, "crm", false},
 		{"another application's data", []string{"application_data.billing.events eq x"}, "crm", false},
 		{"application data naming no application", []string{"application_data.events eq x"}, "crm", false},
+		{"application data of any application", []string{"application_data.*.events eq x"}, "crm", false},
 		{"application data with no caller", []string{"application_data.crm.events eq x"}, "", false},
 		{"unknown field", []string{"nickname eq x"}, "crm", false},
 	}

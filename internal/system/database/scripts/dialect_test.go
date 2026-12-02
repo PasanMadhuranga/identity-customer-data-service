@@ -329,6 +329,30 @@ func Test_KeysetCondition(t *testing.T) {
 	})
 }
 
+func Test_ConsentedToCondition(t *testing.T) {
+	const expected = `EXISTS (SELECT 1 FROM profile_consents pc WHERE pc.profile_id = p.profile_id ` +
+		`AND pc.consent_status = $4 AND pc.category_id IN ($5, $6))`
+	for _, dbType := range supportedDatasources {
+		actual, err := ConsentedToCondition(dbType, "p.profile_id", 4, []int{5, 6})
+		if err != nil {
+			t.Fatalf("ConsentedToCondition(%q) failed: %v", dbType, err)
+		}
+		if actual != expected {
+			t.Errorf("ConsentedToCondition(%q): expected %q, got %q", dbType, expected, actual)
+		}
+
+		none, err := ConsentedToCondition(dbType, "p.profile_id", 4, nil)
+		if err != nil || none != "1 = 0" {
+			t.Errorf("ConsentedToCondition(%q) with no categories: expected a condition that matches no row, "+
+				"got %q, %v", dbType, none, err)
+		}
+	}
+
+	if _, err := ConsentedToCondition("db2", "p.profile_id", 4, []int{5}); err == nil {
+		t.Error("expected an error for an unsupported datasource")
+	}
+}
+
 func Test_RowLimit(t *testing.T) {
 	cases := map[string]string{
 		database.TypePostgres: "LIMIT $4",

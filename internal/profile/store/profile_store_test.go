@@ -34,6 +34,7 @@ func TestValidateFilterFieldsAcceptsSafeFields(t *testing.T) {
 		"traits.email co example.com",
 		"identity_attributes.given_name eq O'Brien", // the value is a bind argument
 		"application_data.app-1.loyalty_tier eq gold",
+		"application_data.*.prefs.color eq red",
 		"malformed",
 	}
 	if err := validateFilterFields(filters); err != nil {
@@ -46,6 +47,10 @@ func TestValidateFilterFieldsRejectsUnsafeFields(t *testing.T) {
 		"traits.x'||(SELECT pg_sleep(5))||'",
 		"application_data.app.key'--",
 		"traits.a;b",
+		"traits.*.city",
+		"*.prefs.color",
+		"application_data.*.*.color",
+		"application_data.app-1.*.color",
 	} {
 		requireBadRequest(t, field, validateFilterFields([]string{field + " eq v"}))
 	}
@@ -56,7 +61,7 @@ func TestValidateFilterFieldsRejectsUnsafeFields(t *testing.T) {
 func TestFilterStoresRejectUnsafeFields(t *testing.T) {
 	filter := "traits.x'||(SELECT 1)||' co v"
 
-	_, _, err := GetAllProfilesWithFilter(context.Background(), "acme", []string{filter}, 10, nil)
+	_, _, err := GetAllProfilesWithFilter(context.Background(), "acme", []string{filter}, nil, 10, nil)
 	requireBadRequest(t, "GetAllProfilesWithFilter", err)
 
 	_, err = GetProfileIDsWithFilters(context.Background(), "acme", []string{filter}, nil)

@@ -135,7 +135,7 @@ func TestPurgeResumesFromItsCursor(t *testing.T) {
 	purgeProfile(t, db, tenantOrg.ID, "p2", `{"tier":"gold"}`)
 	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
-	_, err = db.Exec(`UPDATE background_jobs SET progress = ?, run_generation = 1, lease_owner = 'node-gone',
+	_, err = db.Exec(`UPDATE background_jobs SET progress = ?, status = 'running', lease_owner = 'node-gone',
 		lease_until = ? WHERE job_id = ?`, purge.Progress{OrgID: tenantOrg.ID, ProfileID: "p1"}.Encode(),
 		time.Now().UTC().Add(-time.Minute), task.JobID)
 	require.NoError(t, err)
@@ -154,7 +154,7 @@ func TestPurgeLeavesATaskAnotherNodeHolds(t *testing.T) {
 	purgeProfile(t, db, tenantOrg.ID, "p1", `{"tier":"gold"}`)
 	task, err := purge.Record(ctx, tenantOrg.ID, tenantOrg.ID, constants.Traits, "", []string{"traits.tier"})
 	require.NoError(t, err)
-	_, err = jobs.Claim(ctx, task.JobID, "node-2", time.Now().UTC(), time.Minute)
+	_, err = jobs.Claim(ctx, jobs.Job{JobID: task.JobID}, false, "node-2", time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
 
 	jobs.RunOnce(ctx)

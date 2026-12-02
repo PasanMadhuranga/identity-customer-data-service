@@ -23,10 +23,11 @@
 // organization. What runs in a sub organization depends on the sharing policies of rules and schema
 // attributes, the organization access, the schema of the primary organization, and the status of
 // the sub organization, so many changes can change it. The service of each reports its changes
-// through a hook that Start registers, and the tree is reconciled by a background job (package
-// jobs): one job per tree, keyed by the primary organization, so the changes reported while it
-// waits or runs merge into it. A change of the status of a sub organization reconciles only that sub organization;
-// every other change reconciles the whole tree.
+// through a hook that Start registers, and each change records a background job (package jobs) for
+// the tree, with the changed organization as its initiator. The jobs of a tree run in order: one
+// run takes the jobs that wait, and a change reported during the run waits for the next. A change
+// of the status of a sub organization reconciles only that sub organization; every other change
+// reconciles the whole tree.
 //
 // The reconcile walks the sub organizations in the order of their IDs, and stores the next one as
 // its progress, so a run that stops resumes there. In each sub organization it compares the
@@ -34,8 +35,8 @@
 //   - the keys of an attribute that no rule runs on are removed;
 //   - a rule that runs and has no keys is indexed;
 //   - a rule whose keys can have changed shape is indexed again. Only a change to the shared rule
-//     itself can change the shape, so these changes name the rule, and the job keeps its attribute
-//     in the payload until a run that started after the change finishes.
+//     itself can change the shape, so these changes name the attribute of the rule in the payload
+//     of their job.
 //
 // Each step gives the same result when it runs again, so a sub organization that a stop cuts off is
 // simply done again.
@@ -83,9 +84,8 @@ var (
 	runJob        = workers.RunIndexJob
 	afterDelay    = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
 	jobsAvailable = jobs.Available
-	enqueue       = jobs.EnqueueMerged
+	enqueue       = jobs.Enqueue
 	wake          = jobs.Wake
-	updatePayload = jobs.UpdatePayloadOf
 	orgByID       = orgService.GetOrganizationByID
 	treeOrgs      = orgService.GetTreeOrganizations
 	rulesOf       = urService.GetUnificationRuleService().GetUnificationRules
@@ -212,24 +212,21 @@ func record(ctx context.Context, c change) error {
 			property = rule.PropertyName
 		}
 	}
-	if _, err := enqueue(ctx, JobType, org.PrimaryOrgID, org.PrimaryOrgID, org.PrimaryOrgID,
-		func(existing *jobs.Job) string { return mergePayload(existing, c, property) }); err != nil {
+	request := Request{SubOrgOnly: c.SubOrgOnly, Rebuild: property}
+	if _, err := enqueue(ctx, JobType, c.OrgID, org.PrimaryOrgID, encode(request)); err != nil {
 		return err
 	}
 	wake()
 	return nil
 }
 
-// Payload is the payload of a reconcile job. Each entry holds the generation of the job that asked
-// for it, so a run removes only the entries that were there when it started.
-type Payload struct {
-	// Tree is set when the whole tree is to be reconciled.
-	Tree int `json:"tree,omitempty"`
-	// Orgs holds the sub organizations to reconcile when Tree is not set.
-	Orgs map[string]int `json:"orgs,omitempty"`
-	// Rebuild holds the attributes whose keys can have changed shape, each with the generation of
-	// the job that asked for it.
-	Rebuild map[string]int `json:"rebuild,omitempty"`
+// Request is the payload of a reconcile job: what one change asks for.
+type Request struct {
+	// SubOrgOnly says that only the initiator of the job, a sub organization, is to be reconciled,
+	// and not the whole tree.
+	SubOrgOnly bool `json:"sub_org_only,omitempty"`
+	// Rebuild names the attribute whose keys can have changed shape.
+	Rebuild string `json:"rebuild,omitempty"`
 }
 
 // Progress is how far a run of a reconcile job got: the sub organization it does next, and the
@@ -241,15 +238,41 @@ type Progress struct {
 	Redo  []string `json:"redo,omitempty"`
 }
 
-func payloadOf(job jobs.Job) Payload {
-	var p Payload
+func requestOf(job jobs.Job) Request {
+	var r Request
 	if job.Payload != "" {
-		if err := json.Unmarshal([]byte(job.Payload), &p); err != nil {
-			log.GetLogger().Warn(fmt.Sprintf("Reindexer: could not read the payload of job %s. No attribute is "+
-				"rebuilt by it.", job.JobID), log.Error(err))
+		if err := json.Unmarshal([]byte(job.Payload), &r); err != nil {
+			log.GetLogger().Warn(fmt.Sprintf("Reindexer: could not read the payload of job %s. It reconciles the "+
+				"whole tree, and rebuilds no attribute.", job.JobID), log.Error(err))
 		}
 	}
-	return p
+	return r
+}
+
+// work is what a run does: the union of the requests of the jobs of its batch.
+type work struct {
+	// tree is set when the whole tree is to be reconciled.
+	tree bool
+	// orgs holds the sub organizations to reconcile when tree is not set.
+	orgs map[string]bool
+	// rebuild holds the attributes whose keys can have changed shape.
+	rebuild map[string]bool
+}
+
+func workOf(batch []jobs.Job) work {
+	w := work{orgs: map[string]bool{}, rebuild: map[string]bool{}}
+	for _, job := range batch {
+		r := requestOf(job)
+		if r.SubOrgOnly {
+			w.orgs[job.InitiatorOrgID] = true
+		} else {
+			w.tree = true
+		}
+		if r.Rebuild != "" {
+			w.rebuild[r.Rebuild] = true
+		}
+	}
+	return w
 }
 
 func encode(v any) string {
@@ -257,54 +280,18 @@ func encode(v any) string {
 	return string(encoded)
 }
 
-// mergePayload adds the change, and property to rebuild, to the payload of the job that a request
-// merges into, with the generation that the request gives the job.
-func mergePayload(existing *jobs.Job, c change, property string) string {
-	p, generation := Payload{}, 1
-	if existing != nil {
-		p, generation = payloadOf(*existing), existing.Generation+1
-	}
-	if c.SubOrgOnly {
-		if p.Orgs == nil {
-			p.Orgs = map[string]int{}
-		}
-		p.Orgs[c.OrgID] = generation
-	} else {
-		p.Tree = generation
-	}
-	if property != "" {
-		if p.Rebuild == nil {
-			p.Rebuild = map[string]int{}
-		}
-		p.Rebuild[property] = generation
-	}
-	return encode(p)
-}
-
-// dropDone removes from the payload the entries that a run, which started at runGeneration, did.
-func dropDone(stored jobs.Job, runGeneration int) string {
-	p := payloadOf(stored)
-	if p.Tree <= runGeneration {
-		p.Tree = 0
-	}
-	for _, entries := range []map[string]int{p.Orgs, p.Rebuild} {
-		for key, generation := range entries {
-			if generation <= runGeneration {
-				delete(entries, key)
-			}
-		}
-	}
-	return encode(p)
-}
-
 type handler struct{}
 
 // Refresh keeps nothing in memory: the reconcile changes nothing that reads see.
 func (handler) Refresh(context.Context, []jobs.Job) {}
 
-// Run reconciles the sub organizations of the tree, or only those that the payload names, from the
-// progress of the job. It stops at the first sub organization that fails, so the retry of the job
-// starts there.
+// Ordered reports true: the jobs of a tree run one batch at a time, so one run writes the index of a
+// sub organization.
+func (handler) Ordered() bool { return true }
+
+// Run reconciles the sub organizations of the tree, or only those that the jobs of the batch name,
+// from the progress of the job. It stops at the first sub organization that fails, so the retry of
+// the job starts there.
 func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error {
 	var progress Progress
 	if job.Progress != "" {
@@ -312,8 +299,12 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 			return fmt.Errorf("read the progress of job %s: %w", job.JobID, err)
 		}
 	}
-	payload := payloadOf(*job)
-	subOrgs, err := subOrgsToCheck(ctx, job.PrimaryOrgID, payload)
+	batch := job.Batch
+	if len(batch) == 0 {
+		batch = []jobs.Job{*job}
+	}
+	w := workOf(batch)
+	subOrgs, err := subOrgsToCheck(ctx, job.PrimaryOrgID, w)
 	if err != nil {
 		return err
 	}
@@ -328,12 +319,12 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 		if org.OrgID == progress.OrgID {
 			redo = progress.Redo
 		}
-		plan, err := planOrg(ctx, org, withRedo(payload.Rebuild, redo))
+		plan, err := planOrg(ctx, org, withRedo(w.rebuild, redo))
 		if err != nil {
 			return fmt.Errorf("plan the blocking index of sub organization %s: %w", org.OrgID, err)
 		}
 		if indexing := plan.indexed(); len(indexing) > 0 {
-			if payload, err = saveProgress(save, Progress{OrgID: org.OrgID, Redo: indexing}); err != nil {
+			if _, err := save(encode(Progress{OrgID: org.OrgID, Redo: indexing})); err != nil {
 				return err
 			}
 		}
@@ -345,53 +336,41 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 			return fmt.Errorf("reconcile the blocking index of sub organization %s: %w", org.OrgID, err)
 		}
 		if i+1 < len(subOrgs) {
-			// A request that merged during the run can have added an attribute to rebuild.
-			if payload, err = saveProgress(save, Progress{OrgID: subOrgs[i+1].OrgID}); err != nil {
+			if _, err := save(encode(Progress{OrgID: subOrgs[i+1].OrgID})); err != nil {
 				return err
 			}
 		}
 	}
-	return updatePayload(ctx, *job, func(stored jobs.Job) string { return dropDone(stored, job.RunGeneration) })
+	return nil
 }
 
-// saveProgress stores the progress and returns the payload as stored.
-func saveProgress(save jobs.SaveFunc, progress Progress) (Payload, error) {
-	stored, err := save(encode(progress))
-	if err != nil {
-		return Payload{}, err
-	}
-	return payloadOf(*stored), nil
-}
-
-// withRedo adds the attributes to index again to those of the payload.
-func withRedo(rebuild map[string]int, redo []string) map[string]int {
+// withRedo adds the attributes to index again to those of the batch.
+func withRedo(rebuild map[string]bool, redo []string) map[string]bool {
 	if len(redo) == 0 {
 		return rebuild
 	}
-	merged := make(map[string]int, len(rebuild)+len(redo))
-	for property, generation := range rebuild {
-		merged[property] = generation
+	merged := make(map[string]bool, len(rebuild)+len(redo))
+	for property := range rebuild {
+		merged[property] = true
 	}
 	for _, property := range redo {
-		if _, ok := merged[property]; !ok {
-			merged[property] = 0
-		}
+		merged[property] = true
 	}
 	return merged
 }
 
-// subOrgsToCheck returns the sub organizations that the payload asks to reconcile, sorted by ID: all
+// subOrgsToCheck returns the sub organizations that the batch asks to reconcile, sorted by ID: all
 // of the tree, or the named ones.
-func subOrgsToCheck(ctx context.Context, primaryID string, payload Payload) ([]orgModel.Organization, error) {
+func subOrgsToCheck(ctx context.Context, primaryID string, w work) ([]orgModel.Organization, error) {
 	var candidates []orgModel.Organization
-	if payload.Tree > 0 {
+	if w.tree {
 		orgs, err := treeOrgs(ctx, primaryID)
 		if err != nil {
 			return nil, fmt.Errorf("read the organizations of %s: %w", primaryID, err)
 		}
 		candidates = orgs
 	} else {
-		for _, orgID := range sortedKeys(payload.Orgs) {
+		for _, orgID := range sortedKeys(w.orgs) {
 			org, err := orgByID(ctx, orgID)
 			if err != nil {
 				return nil, fmt.Errorf("read organization %s: %w", orgID, err)
@@ -413,7 +392,7 @@ func subOrgsToCheck(ctx context.Context, primaryID string, payload Payload) ([]o
 
 // planOrg returns the index work that matches the blocking index of the organization to the rules
 // that run in it.
-func planOrg(ctx context.Context, org orgModel.Organization, rebuild map[string]int) (Plan, error) {
+func planOrg(ctx context.Context, org orgModel.Organization, rebuild map[string]bool) (Plan, error) {
 	indexed, err := keyAttributes(ctx, org.OrgID)
 	if err != nil {
 		return Plan{}, err
@@ -458,7 +437,7 @@ func (p Plan) IsEmpty() bool {
 // Diff returns the index work that changes the index, which has keys for the indexed attributes,
 // into the index of the rules that run. The rules carry the key shape that the resolution worker
 // writes. A rule of an attribute in rebuild is indexed again.
-func Diff(indexed []string, desired map[string]model.UnificationRule, rebuild map[string]int) Plan {
+func Diff(indexed []string, desired map[string]model.UnificationRule, rebuild map[string]bool) Plan {
 	var plan Plan
 	has := make(map[string]bool, len(indexed))
 	for _, property := range indexed {
@@ -471,7 +450,7 @@ func Diff(indexed []string, desired map[string]model.UnificationRule, rebuild ma
 	}
 	for _, property := range sortedKeys(desired) {
 		rule := desired[property]
-		_, changed := rebuild[property]
+		changed := rebuild[property]
 		switch {
 		case !has[property]:
 			plan.Add = append(plan.Add, rule)

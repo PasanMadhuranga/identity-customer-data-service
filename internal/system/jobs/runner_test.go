@@ -34,9 +34,13 @@ type stepHandler struct {
 	mu        sync.Mutex
 	steps     int
 	outcome   error
+	ordered   bool
 	runs      int
+	batches   [][]string
 	refreshed []Job
 }
+
+func (h *stepHandler) Ordered() bool { return h.ordered }
 
 func (h *stepHandler) Refresh(_ context.Context, jobs []Job) {
 	h.mu.Lock()
@@ -47,6 +51,7 @@ func (h *stepHandler) Refresh(_ context.Context, jobs []Job) {
 func (h *stepHandler) Run(_ context.Context, job *Job, save SaveFunc) error {
 	h.mu.Lock()
 	h.runs++
+	h.batches = append(h.batches, jobIDs(job.Batch))
 	steps, outcome := h.steps, h.outcome
 	h.mu.Unlock()
 	for i := 1; i <= steps; i++ {
@@ -75,15 +80,15 @@ func TestTheRunnerFinishesFailsOrLeavesAJobByHowItsRunEnds(t *testing.T) {
 		wantTries  int
 	}{
 		"done":   {outcome: nil, wantGone: true},
-		"failed": {outcome: errors.New("boom"), wantStatus: StatusPending, wantTries: 1},
-		"lost":   {outcome: ErrLost, wantStatus: StatusPending},
+		"failed": {outcome: errors.New("boom"), wantStatus: StatusRunning, wantTries: 1},
+		"lost":   {outcome: ErrLost, wantStatus: StatusRunning},
 	} {
 		t.Run(name, func(t *testing.T) {
 			newJobsDB(t)
 			ctx := context.Background()
 			handler := &stepHandler{steps: 2, outcome: tc.outcome}
 			registerForTest(t, handler)
-			job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+			job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 			require.NoError(t, err)
 
 			RunOnce(ctx)
@@ -115,7 +120,7 @@ func TestTheStartedRunnerRunsAJobItIsWokenFor(t *testing.T) {
 		require.NoError(t, Stop(stopCtx))
 	})
 
-	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
 	Wake()
 
@@ -129,6 +134,8 @@ type blockingHandler struct {
 
 func (h *blockingHandler) Refresh(context.Context, []Job) {}
 
+func (h *blockingHandler) Ordered() bool { return false }
+
 func (h *blockingHandler) Run(ctx context.Context, _ *Job, save SaveFunc) error {
 	if _, err := save(`{"step":1}`); err != nil {
 		return err
@@ -138,15 +145,15 @@ func (h *blockingHandler) Run(ctx context.Context, _ *Job, save SaveFunc) error 
 	return ctx.Err()
 }
 
-// TestAGracefulStopLeavesTheJobPendingAndReleased covers a server that stops while a job runs: the run is not a
+// TestAGracefulStopLeavesTheJobRunningAndReleased covers a server that stops while a job runs: the run is not a
 // failure, and the job gives up its lease, so a node resumes it from its progress at once.
-func TestAGracefulStopLeavesTheJobPendingAndReleased(t *testing.T) {
+func TestAGracefulStopLeavesTheJobRunningAndReleased(t *testing.T) {
 	newJobsDB(t)
 	ctx := context.Background()
 	handler := &blockingHandler{saved: make(chan struct{})}
 	registerForTest(t, handler)
 	Start()
-	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
 	Wake()
 	select {
@@ -161,12 +168,12 @@ func TestAGracefulStopLeavesTheJobPendingAndReleased(t *testing.T) {
 
 	after := stored(t, job.JobID)
 	require.NotNil(t, after)
-	assert.Equal(t, StatusPending, after.Status)
+	assert.Equal(t, StatusRunning, after.Status)
 	assert.Zero(t, after.Attempts, "a stop is not a failed attempt")
 	assert.Empty(t, after.LastError)
 	assert.Empty(t, after.LeaseOwner, "the lease is released")
 	assert.Equal(t, `{"step":1}`, after.Progress)
-	resumed, err := Claim(ctx, job.JobID, "node-2", time.Now().UTC(), time.Minute)
+	resumed, err := Claim(ctx, job, false, "node-2", time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
 	assert.NotNil(t, resumed, "another node takes it at once")
 }
@@ -178,7 +185,7 @@ func TestADoneJobIsKeptUntilEveryNodeHasSeenItEnd(t *testing.T) {
 	ctx := context.Background()
 	handler := &stepHandler{}
 	registerForTest(t, handler)
-	job, err := Enqueue(ctx, testType, "", "org-a", "org-a", `{}`)
+	job, err := Enqueue(ctx, testType, "org-a", "org-a", `{}`)
 	require.NoError(t, err)
 
 	RunOnce(ctx)
@@ -196,4 +203,26 @@ func TestADoneJobIsKeptUntilEveryNodeHasSeenItEnd(t *testing.T) {
 	require.NoError(t, err)
 	RunOnce(ctx)
 	assert.Nil(t, stored(t, job.JobID))
+}
+
+func TestTheRunnerRunsEachLaneOfAnOrderedTypeAsOneBatch(t *testing.T) {
+	newJobsDB(t)
+	ctx := context.Background()
+	handler := &stepHandler{steps: 1, ordered: true}
+	registerForTest(t, handler)
+	treeA := make([]Job, 0, 3)
+	for _, initiator := range []string{"org-a", "sub-b", "sub-b"} {
+		job, err := Enqueue(ctx, testType, initiator, "org-a", `{}`)
+		require.NoError(t, err)
+		treeA = append(treeA, job)
+	}
+	treeZ, err := Enqueue(ctx, testType, "org-z", "org-z", `{}`)
+	require.NoError(t, err)
+
+	RunOnce(ctx)
+
+	assert.Equal(t, [][]string{jobIDs(treeA), {treeZ.JobID}}, handler.batches, "one run for each tree")
+	for _, job := range append(treeA, treeZ) {
+		assert.True(t, isDone(t, job.JobID))
+	}
 }

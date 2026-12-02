@@ -365,27 +365,27 @@ CREATE INDEX IF NOT EXISTS idx_organizations_primary
 CREATE INDEX IF NOT EXISTS idx_resource_sharing_policy_owning_org_type
     ON resource_sharing_policy (owning_org_id, resource_type);
 
--- Durable background jobs, such as the purge of the values of deleted schema attributes. One runner on every
--- node claims them under a lease, stores their progress, and retries them after a failure.
+-- Durable background jobs, such as the purge of the values of deleted schema attributes. Each request is one row,
+-- in the order of seq. A job type runs its rows in parallel, or in order: one batch at a time for each tree, from
+-- the oldest row. One runner on every node claims them under a lease, stores their progress, and retries them after
+-- a failure.
 CREATE TABLE IF NOT EXISTS background_jobs
 (
-    job_id          VARCHAR(36) NOT NULL PRIMARY KEY,
-    job_type        VARCHAR(64) NOT NULL,
-    job_key         VARCHAR(512) NOT NULL,
-    org_id          VARCHAR(255) NOT NULL,
-    primary_org_id  VARCHAR(255) NOT NULL,
-    status          VARCHAR(16) NOT NULL DEFAULT 'pending',
-    payload         TEXT,
-    progress        TEXT,
-    generation      INT NOT NULL DEFAULT 1,
-    run_generation  INT,
-    attempts        INT NOT NULL DEFAULT 0,
-    last_error      VARCHAR(1024),
-    not_before      TIMESTAMPTZ NOT NULL,
-    lease_owner     VARCHAR(255),
-    lease_until     TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL,
-    updated_at      TIMESTAMPTZ NOT NULL,
-    CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key)
+    seq              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job_id           VARCHAR(36) NOT NULL,
+    job_type         VARCHAR(64) NOT NULL,
+    primary_org_id   VARCHAR(255) NOT NULL,
+    initiator_org_id VARCHAR(255) NOT NULL,
+    status           VARCHAR(16) NOT NULL DEFAULT 'pending',
+    payload          TEXT,
+    progress         TEXT,
+    attempts         INT NOT NULL DEFAULT 0,
+    last_error       VARCHAR(1024),
+    not_before       TIMESTAMPTZ NOT NULL,
+    lease_owner      VARCHAR(255),
+    lease_until      TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL,
+    updated_at       TIMESTAMPTZ NOT NULL,
+    CONSTRAINT uq_background_jobs_id UNIQUE (job_id)
 );
-CREATE INDEX IF NOT EXISTS idx_background_jobs_tree ON background_jobs (primary_org_id, job_type);
+CREATE INDEX IF NOT EXISTS idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, seq);

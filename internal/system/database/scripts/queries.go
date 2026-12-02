@@ -903,61 +903,67 @@ var IRRepointRejectionPairs = newQuery("CDS-IDR-22",
 				   AND profile_id_1 != $3 AND profile_id_2 != $3`)
 
 // The statements of the background jobs: durable work, such as the purge of the values of deleted schema
-// attributes, that one node at a time runs under a lease, with its progress stored.
+// attributes, that one node at a time runs under a lease, with its progress stored. Each request is one row, in
+// the order of seq. The rows of a job type that runs in order form one lane for each tree: (job_type,
+// primary_org_id).
 
-const backgroundJobColumns = `job_id, job_type, job_key, org_id, primary_org_id, status, payload, progress,
-	generation, run_generation, attempts, last_error, not_before, lease_owner, lease_until, created_at, updated_at`
+const backgroundJobColumns = `seq, job_id, job_type, primary_org_id, initiator_org_id, status, payload, progress,
+	attempts, last_error, not_before, lease_owner, lease_until, created_at, updated_at`
 
-// InsertBackgroundJob records a new pending job.
+// InsertBackgroundJob records a new pending job. The database gives it the next seq.
 var InsertBackgroundJob = newQuery("CDS-JOB-01",
-	`INSERT INTO background_jobs (job_id, job_type, job_key, org_id, primary_org_id, status, payload, generation,
-	attempts, not_before, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'pending', $6, 1, 0, $7, $7, $7)`)
+	`INSERT INTO background_jobs (job_id, job_type, primary_org_id, initiator_org_id, status, payload, attempts,
+	not_before, created_at, updated_at) VALUES ($1, $2, $3, $4, 'pending', $5, 0, $6, $6, $6)`)
 
-// LockBackgroundJobByKey locks the job of a type and key until the transaction ends, so that a request for the
-// same work merges into it. The inbuilt database takes its write lock when the transaction begins.
-var LockBackgroundJobByKey = newQuery("CDS-JOB-02",
-	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2 FOR UPDATE`,
-	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_type = $1 AND job_key = $2`)
+// LockBackgroundJobLane locks the pending and running jobs of a type in a tree, in seq order, until the transaction
+// ends, so that only one node at a time starts a batch of the lane. The inbuilt database takes its write lock when
+// the transaction begins.
+var LockBackgroundJobLane = newQuery("CDS-JOB-02",
+	`SELECT `+backgroundJobColumns+` FROM background_jobs
+	WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
+	ORDER BY seq FOR UPDATE`,
+	`SELECT `+backgroundJobColumns+` FROM background_jobs
+	WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
+	ORDER BY seq`)
 
-// MergeBackgroundJob merges a request into a job: it takes the new payload, and the next generation, so that a
-// run that started before it runs again.
-var MergeBackgroundJob = newQuery("CDS-JOB-03",
-	`UPDATE background_jobs SET payload = $1, generation = generation + 1, status = 'pending', attempts = 0,
-	last_error = NULL, not_before = $2, updated_at = $2 WHERE job_id = $3`)
+// StartBackgroundJobBatch makes the pending jobs of a lane up to seq $3 one batch: they run together.
+var StartBackgroundJobBatch = newQuery("CDS-JOB-03",
+	`UPDATE background_jobs SET status = 'running', updated_at = $4
+	WHERE job_type = $1 AND primary_org_id = $2 AND status = 'pending' AND seq <= $3`)
 
-// GetBackgroundJobs returns every job. A job is removed when it is done, so the table is small.
+// GetBackgroundJobs returns every job, in seq order. A job is removed when it is done, so the table is small.
 var GetBackgroundJobs = newQuery("CDS-JOB-04",
-	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY created_at`)
+	`SELECT `+backgroundJobColumns+` FROM background_jobs ORDER BY seq`)
 
 // GetBackgroundJobsOfTree returns the jobs of a type for the organizations under a primary organization.
 var GetBackgroundJobsOfTree = newQuery("CDS-JOB-05",
 	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE primary_org_id = $1 AND job_type = $2
-	ORDER BY created_at`)
+	ORDER BY seq`)
 
 // LockBackgroundJob locks a job until the transaction ends.
 var LockBackgroundJob = newQuery("CDS-JOB-06",
 	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1 FOR UPDATE`,
 	`SELECT `+backgroundJobColumns+` FROM background_jobs WHERE job_id = $1`)
 
-// UpdateBackgroundJobRun sets the lease, the progress and the generation of the run of a job.
+// UpdateBackgroundJobRun sets the status, the lease and the progress of the run of a job.
 var UpdateBackgroundJobRun = newQuery("CDS-JOB-07",
-	`UPDATE background_jobs SET lease_owner = $1, lease_until = $2, progress = $3, run_generation = $4,
-	updated_at = $5 WHERE job_id = $6`)
+	`UPDATE background_jobs SET status = $1, lease_owner = $2, lease_until = $3, progress = $4, updated_at = $5
+	WHERE job_id = $6`)
 
 // UpdateBackgroundJobPayload sets the payload of a job, as when part of its work is cancelled.
 var UpdateBackgroundJobPayload = newQuery("CDS-JOB-08",
 	`UPDATE background_jobs SET payload = $1, updated_at = $2 WHERE job_id = $3`)
 
-// FailBackgroundJob records a failed run: the job is tried again after not_before, from its progress, or stops as
-// failed. The generation of the run is kept, so a request merged before the failure still makes it run again.
+// FailBackgroundJob records a failed run: the job stays running and is tried again after not_before, from its
+// progress, or stops as failed.
 var FailBackgroundJob = newQuery("CDS-JOB-09",
 	`UPDATE background_jobs SET status = $1, attempts = $2, last_error = $3, not_before = $4, lease_owner = NULL,
 	lease_until = NULL, updated_at = $5 WHERE job_id = $6`)
 
-// RestartBackgroundJob makes a job run again from the beginning, when a request merged into it during a run.
-var RestartBackgroundJob = newQuery("CDS-JOB-10",
-	`UPDATE background_jobs SET progress = NULL, run_generation = NULL, lease_owner = NULL, lease_until = NULL,
-	updated_at = $1 WHERE job_id = $2`)
+// EndBackgroundJobBatch ends the running batch of a lane: its jobs become $1, done or failed.
+var EndBackgroundJobBatch = newQuery("CDS-JOB-10",
+	`UPDATE background_jobs SET status = $1, lease_owner = NULL, lease_until = NULL, updated_at = $2
+	WHERE job_type = $3 AND primary_org_id = $4 AND status = 'running'`)
 
 // MarkBackgroundJobDone records that a job did all its work. The row is kept for a while, so that every node sees
 // the job end at its next check before the row goes.

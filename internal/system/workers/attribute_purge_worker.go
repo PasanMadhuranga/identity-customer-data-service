@@ -113,6 +113,9 @@ func (attributePurgeHandler) Refresh(ctx context.Context, list []jobs.Job) {
 	purge.SetPendingByOrg(byOrg)
 }
 
+// Ordered reports false: each purge removes the values of its own attributes, so purges do not wait for each other.
+func (attributePurgeHandler) Ordered() bool { return false }
+
 // Run removes the values from the profiles of each organization of the tree, from the progress of the job.
 func (attributePurgeHandler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error {
 	logger := log.GetLogger()

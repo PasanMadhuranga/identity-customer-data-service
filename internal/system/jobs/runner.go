@@ -44,17 +44,21 @@ const (
 	releaseTimeout = 5 * time.Second
 )
 
-// SaveFunc stores the progress of a run and renews its lease. It returns the job as stored, whose payload can have
-// changed, or ErrLost when the job is gone or another node holds it.
+// SaveFunc stores the progress of a run and renews its lease. It returns the job as stored, or ErrLost when the job
+// is gone or another node holds it.
 type SaveFunc func(progress string) (*Job, error)
 
 // Handler does the work of one job type.
 type Handler interface {
-	// Refresh is given every job of the type that is pending or failed, on each check of the runner. A type keeps in
-	// memory what it needs from them, such as the values a pending job hides from reads.
+	// Refresh is given every job of the type that is pending, running or failed, on each check of the runner. A type
+	// keeps in memory what it needs from them, such as the values a pending job hides from reads.
 	Refresh(ctx context.Context, jobs []Job)
-	// Run does the work of a claimed job, from its progress. It calls save after each step it wants kept, and
-	// returns nil when the work is done, ErrLost when save reported it, or the error of a step that failed.
+	// Ordered reports whether the jobs of the type run in order: one batch at a time for each tree, from the oldest
+	// job. Otherwise each job runs on its own, in parallel with the others.
+	Ordered() bool
+	// Run does the work of a claimed job, from its progress: the work of each job of its batch. It calls save after
+	// each step it wants kept, and returns nil when the work is done, ErrLost when save reported it, or the error of
+	// a step that failed.
 	Run(ctx context.Context, job *Job, save SaveFunc) error
 }
 
@@ -110,6 +114,14 @@ var running struct {
 // ErrShutdownIncomplete says the runner had not stopped when the shutdown deadline passed.
 var ErrShutdownIncomplete = errors.New("the background job runner did not stop in time")
 
+// ordered reports whether the registered handler of a job type runs its jobs in order.
+func ordered(registered map[string]Handler) func(jobType string) bool {
+	return func(jobType string) bool {
+		handler, ok := registered[jobType]
+		return ok && handler.Ordered()
+	}
+}
+
 // Start starts the runner of this node. Stop stops it.
 func Start() {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -155,7 +167,7 @@ func Start() {
 			select {
 			case <-work:
 				if r.run(ctx) {
-					// A job that ran can be pending again, when a request merged into it during the run.
+					// A run can leave work: the next batch of its lane, or jobs recorded during it.
 					signal(work)
 				}
 			case <-ctx.Done():
@@ -190,7 +202,7 @@ func Stop(ctx context.Context) error {
 }
 
 // RunOnce does one check of the runner in the caller's goroutine: it gives each type its jobs, and runs every job
-// that no other node holds, until each is done, failed or lost.
+// and the head of every lane that no other node holds, until each is done, failed or lost.
 func RunOnce(ctx context.Context) {
 	(&runner{owner: owner()}).run(ctx)
 }
@@ -232,9 +244,9 @@ func (r *runner) refresh(ctx context.Context) []Job {
 }
 
 func (r *runner) hasClaimable(all []Job) bool {
-	now := time.Now().UTC()
-	for _, job := range all {
-		if job.claimable(r.owner, now) {
+	registered := handlers()
+	for _, job := range heads(all, ordered(registered), r.owner, time.Now().UTC()) {
+		if _, ok := registered[job.JobType]; ok {
 			return true
 		}
 	}
@@ -245,15 +257,15 @@ func (r *runner) hasClaimable(all []Job) bool {
 func (r *runner) run(ctx context.Context) bool {
 	ran := false
 	registered := handlers()
-	for _, job := range r.refresh(ctx) {
+	for _, job := range heads(r.refresh(ctx), ordered(registered), r.owner, time.Now().UTC()) {
 		if ctx.Err() != nil {
 			return ran
 		}
 		handler, ok := registered[job.JobType]
-		if !ok || !job.claimable(r.owner, time.Now().UTC()) {
+		if !ok {
 			continue
 		}
-		if r.runJob(ctx, handler, job.JobID) {
+		if r.runJob(ctx, handler, job) {
 			ran = true
 		}
 	}
@@ -261,11 +273,11 @@ func (r *runner) run(ctx context.Context) bool {
 }
 
 // runJob claims a job and runs it, then records how the run ended. It reports whether it ran the job.
-func (r *runner) runJob(ctx context.Context, handler Handler, jobID string) bool {
+func (r *runner) runJob(ctx context.Context, handler Handler, head Job) bool {
 	logger := log.GetLogger()
-	claimed, err := Claim(ctx, jobID, r.owner, time.Now().UTC(), Lease)
+	claimed, err := Claim(ctx, head, handler.Ordered(), r.owner, time.Now().UTC(), Lease)
 	if err != nil {
-		logger.Debug(fmt.Sprintf("Could not claim background job %s", jobID), log.Error(err))
+		logger.Debug(fmt.Sprintf("Could not claim background job %s", head.JobID), log.Error(err))
 		return false
 	}
 	if claimed == nil {
@@ -291,7 +303,8 @@ func (r *runner) runJob(ctx context.Context, handler Handler, jobID string) bool
 				job.JobType), log.Error(err))
 			return true
 		}
-		logger.Info(fmt.Sprintf("Background job %s (%s) finished in %s", job.JobID, job.JobType, elapsed))
+		logger.Info(fmt.Sprintf("Background job %s (%s) finished in %s, with %d jobs in its batch", job.JobID,
+			job.JobType, elapsed, len(job.Batch)))
 	case errors.Is(err, ErrLost):
 		logger.Info(fmt.Sprintf("Background job %s (%s) stopped after %s: it was cancelled, or another node took "+
 			"it over", job.JobID, job.JobType, elapsed))

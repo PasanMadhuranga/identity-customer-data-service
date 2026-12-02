@@ -72,7 +72,7 @@ func TaskOf(job jobs.Job) (Task, error) {
 	if err := json.Unmarshal([]byte(job.Payload), &p); err != nil {
 		return Task{}, fmt.Errorf("read the attribute purge of job %s: %w", job.JobID, err)
 	}
-	return Task{JobID: job.JobID, OrgID: job.OrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: p.Scope,
+	return Task{JobID: job.JobID, OrgID: job.InitiatorOrgID, PrimaryOrgID: job.PrimaryOrgID, Scope: p.Scope,
 		ApplicationIdentifier: p.ApplicationIdentifier, AttributeNames: p.AttributeNames}, nil
 }
 
@@ -110,7 +110,7 @@ func Record(ctx context.Context, orgID, primaryOrgID, scope, applicationIdentifi
 	if len(names) == 0 {
 		return task, nil
 	}
-	job, err := jobs.Enqueue(ctx, JobType, "", orgID, primaryOrgID, encodePayload(task))
+	job, err := jobs.Enqueue(ctx, JobType, orgID, primaryOrgID, encodePayload(task))
 	if err != nil {
 		return task, err
 	}

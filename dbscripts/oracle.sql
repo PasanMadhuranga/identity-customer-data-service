@@ -280,25 +280,23 @@ BEGIN
     ddl('CREATE INDEX idx_rejection_pairs_org_id_p2 ON rejection_pairs (org_id, profile_id_2)');
     ddl(q'~CREATE TABLE background_jobs
     (
-        job_id          VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
-        job_type        VARCHAR2(64 CHAR) NOT NULL,
-        job_key         VARCHAR2(512 CHAR) NOT NULL,
-        org_id          VARCHAR2(255 CHAR) NOT NULL,
-        primary_org_id  VARCHAR2(255 CHAR) NOT NULL,
-        status          VARCHAR2(16 CHAR) DEFAULT 'pending' NOT NULL,
-        payload         CLOB,
-        progress        CLOB,
-        generation      NUMBER(10) DEFAULT 1 NOT NULL,
-        run_generation  NUMBER(10),
-        attempts        NUMBER(10) DEFAULT 0 NOT NULL,
-        last_error      VARCHAR2(1024 CHAR),
-        not_before      TIMESTAMP(6) WITH TIME ZONE NOT NULL,
-        lease_owner     VARCHAR2(255 CHAR),
-        lease_until     TIMESTAMP(6) WITH TIME ZONE,
-        created_at      TIMESTAMP(6) WITH TIME ZONE NOT NULL,
-        updated_at      TIMESTAMP(6) WITH TIME ZONE NOT NULL,
-        CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key)
+        seq              NUMBER(19) GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        job_id           VARCHAR2(36 CHAR) NOT NULL,
+        job_type         VARCHAR2(64 CHAR) NOT NULL,
+        primary_org_id   VARCHAR2(255 CHAR) NOT NULL,
+        initiator_org_id VARCHAR2(255 CHAR) NOT NULL,
+        status           VARCHAR2(16 CHAR) DEFAULT 'pending' NOT NULL,
+        payload          CLOB,
+        progress         CLOB,
+        attempts         NUMBER(10) DEFAULT 0 NOT NULL,
+        last_error       VARCHAR2(1024 CHAR),
+        not_before       TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        lease_owner      VARCHAR2(255 CHAR),
+        lease_until      TIMESTAMP(6) WITH TIME ZONE,
+        created_at       TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        updated_at       TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        CONSTRAINT uq_background_jobs_id UNIQUE (job_id)
     )~');
-    ddl('CREATE INDEX idx_background_jobs_tree ON background_jobs (primary_org_id, job_type)');
+    ddl('CREATE INDEX idx_background_jobs_lane ON background_jobs (job_type, primary_org_id, status, seq)');
 END;
 /

@@ -88,6 +88,26 @@ calls before IS gets the reply of CDD, or the application gets the reply of the 
 
 ---
 
+### Value types of claims
+
+IS sends every claim value as text, both in the events and in the attributes CDD maps from a SCIM
+user. Before CDD sets the claims on a profile, it puts each value in the value type of its identity
+attribute:
+
+| Value type | Text from IS | Stored as |
+|---|---|---|
+| `integer` | `"42"` | the number `42`, within ±(2^53 − 1) |
+| `decimal` | `"3.14"`, `"1000.0"`, `"1.0E7"` | the number |
+| `boolean` | `"true"`, `"false"` (in any case) | the boolean |
+| `integer`, `decimal`, `boolean` | `""` | nothing: IS sends an empty value when the claim is cleared, and CDD removes the attribute |
+| any other type | text | the text as it is |
+
+A value that does not parse, such as `"yes"` for a boolean, is kept as text, and the profile write
+refuses it with `CDS-11011` (400) "type mismatch", as for any request. Multi-valued attributes are
+not converted.
+
+---
+
 ### `SESSION_TERMINATE`
 
 Fired when a user logs out, or when a session of the user is terminated.

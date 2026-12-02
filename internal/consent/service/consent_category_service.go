@@ -33,6 +33,7 @@ import (
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
 
 // ConsentCategoryServiceInterface defines the service interface.
@@ -143,6 +144,15 @@ func (cs *ConsentCategoryService) validateConsentCat(category model.ConsentCateg
 			Code:        errors2.ConsentCatValidation.Code,
 			Message:     errors2.ConsentCatValidation.Message,
 			Description: "category_name and purpose are required.",
+		}, http.StatusBadRequest), false
+	}
+
+	if utils.StoredLength(category.CategoryName) > constants.MaxConsentCategoryNameLength {
+		return errors2.NewClientError(errors2.ErrorMessage{
+			Code:    errors2.ConsentCatValidation.Code,
+			Message: errors2.ConsentCatValidation.Message,
+			Description: fmt.Sprintf("category_name must not exceed %d characters.",
+				constants.MaxConsentCategoryNameLength),
 		}, http.StatusBadRequest), false
 	}
 

@@ -162,10 +162,10 @@ func TestIsShareableAttributeComplexAndSubAttribute(t *testing.T) {
 	}
 }
 
-func TestValidateSchemaAttributeRejectsNameLongerThan255Characters(t *testing.T) {
+func TestValidateSchemaAttributeRejectsANameTooLongToStore(t *testing.T) {
 	svc := &ProfileSchemaService{}
 	attr := model.ProfileSchemaAttribute{
-		AttributeName: constants.Traits + "." + strings.Repeat("a", 255),
+		AttributeName: constants.Traits + "." + strings.Repeat("a", constants.MaxAttributeNameLength),
 		ValueType:     constants.StringDataType,
 	}
 
@@ -176,14 +176,5 @@ func TestValidateSchemaAttributeRejectsNameLongerThan255Characters(t *testing.T)
 	var clientErr *errors2.ClientError
 	if !stderrors.As(err, &clientErr) || clientErr.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected a 400 client error, got %v", err)
-	}
-}
-
-func TestAttributeNameLengthCountsCharactersNotBytes(t *testing.T) {
-	if got := attributeNameLength(strings.Repeat("é", 255)); got != 255 {
-		t.Fatalf("expected 255 two-byte characters to count as 255, got %d", got)
-	}
-	if got := attributeNameLength(strings.Repeat("😀", 2)); got != 4 {
-		t.Fatalf("expected 2 emoji to count as 4 UTF-16 units, got %d", got)
 	}
 }

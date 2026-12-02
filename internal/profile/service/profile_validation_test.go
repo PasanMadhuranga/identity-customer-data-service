@@ -19,6 +19,7 @@ package service
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -147,6 +148,16 @@ func TestValidateProfileAgainstSchemaRejections(t *testing.T) {
 			assert.Contains(t, clientError.Description, tc.want)
 		})
 	}
+}
+
+func TestValidateUserID(t *testing.T) {
+	assert.NoError(t, validateUserID("", errors2.AddProfile))
+	assert.NoError(t, validateUserID(strings.Repeat("u", constants.MaxUserIDLength), errors2.AddProfile))
+	assert.NoError(t, validateUserID(strings.Repeat("é", constants.MaxUserIDLength), errors2.AddProfile))
+
+	clientError := requireProfileClientError(t,
+		validateUserID(strings.Repeat("u", constants.MaxUserIDLength+1), errors2.UpdateProfile))
+	assert.Equal(t, errors2.UpdateProfile.Code, clientError.Code)
 }
 
 func TestValidateProfileAgainstSchemaChecksEachItemOfAComplexList(t *testing.T) {
@@ -312,6 +323,14 @@ func TestIsValidType(t *testing.T) {
 		{"integer from Go", 3, constants.IntegerDataType, false, true},
 		{"integers", []interface{}{float64(1), float64(2)}, constants.IntegerDataType, true, true},
 		{"a fractional integer list", []interface{}{1.5}, constants.IntegerDataType, true, false},
+		{"the largest safe integer", float64(constants.MaxSafeInteger), constants.IntegerDataType, false, true},
+		{"the smallest safe integer", float64(-constants.MaxSafeInteger), constants.IntegerDataType, false, true},
+		{"2^53, which 2^53 + 1 also decodes to", float64(constants.MaxSafeInteger + 1), constants.IntegerDataType,
+			false, false},
+		{"an integer above int64", 1e30, constants.IntegerDataType, false, false},
+		{"an integer below int64", -1e30, constants.IntegerDataType, false, false},
+		{"an integer list with a value above int64", []interface{}{float64(1), 1e30}, constants.IntegerDataType,
+			true, false},
 		{"boolean", true, constants.BooleanDataType, false, true},
 		{"booleans", []interface{}{true, false}, constants.BooleanDataType, true, true},
 		{"a bad boolean list", []interface{}{"x"}, constants.BooleanDataType, true, false},

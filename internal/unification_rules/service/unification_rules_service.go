@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
+	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
@@ -97,6 +98,10 @@ func (urs *UnificationRuleService) AddUnificationRule(ctx context.Context,
 			Message:     errors2.AddUnificationRule.Message,
 			Description: "Creating unification rules based on application data is not supported.",
 		}, http.StatusBadRequest)
+	}
+
+	if err := validateNewRule(rule); err != nil {
+		return err
 	}
 
 	schemaAttribute, err := findEffectiveAttribute(ctx, rule.PropertyName, orgID)
@@ -296,6 +301,9 @@ func (urs *UnificationRuleService) PatchUnificationRule(ctx context.Context,
 			Description: "user_id based unification rule can not be updated.",
 		}, http.StatusBadRequest)
 	}
+	if err := validatePriority(updatedRule.Priority, errors2.UpdateUnificationRule); err != nil {
+		return err
+	}
 
 	// Validate that the rule exists in the org, and that the priority is not already in use
 	existingRules, err := store.GetUnificationRules(ctx, orgID)
@@ -320,6 +328,36 @@ func (urs *UnificationRuleService) PatchUnificationRule(ctx context.Context,
 	notifyIfShared(ctx, SharedRuleChange{OrgID: orgID, RuleID: ruleID, PropertyName: updatedRule.PropertyName,
 		KeyShapeChanged: keyShapeChanged(existingRules, ruleID, updatedRule)})
 	return nil
+}
+
+func validateNewRule(rule model.UnificationRule) error {
+	if utils.StoredLength(rule.RuleName) > constants.MaxRuleNameLength {
+		return ruleValidationError(errors2.AddUnificationRule,
+			fmt.Sprintf("rule_name must not exceed %d characters.", constants.MaxRuleNameLength))
+	}
+	// The property name is also stored in blocking_keys.attribute_name, which is narrower.
+	if utils.StoredLength(rule.PropertyName) > constants.MaxBlockingKeyAttributeNameLength {
+		return ruleValidationError(errors2.AddUnificationRule, fmt.Sprintf(
+			"Unification rules support attributes whose names are at most %d characters.",
+			constants.MaxBlockingKeyAttributeNameLength))
+	}
+	return validatePriority(rule.Priority, errors2.AddUnificationRule)
+}
+
+func validatePriority(priority int, errorMessage errors2.ErrorMessage) error {
+	if priority < constants.MinRulePriority || priority > constants.MaxRulePriority {
+		return ruleValidationError(errorMessage, fmt.Sprintf("priority must be between %d and %d.",
+			constants.MinRulePriority, constants.MaxRulePriority))
+	}
+	return nil
+}
+
+func ruleValidationError(errorMessage errors2.ErrorMessage, description string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errorMessage.Code,
+		Message:     errorMessage.Message,
+		Description: description,
+	}, http.StatusBadRequest)
 }
 
 // keyShapeChanged reports whether the patch changes the attribute type or the method of the rule,

@@ -20,7 +20,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -32,6 +31,7 @@ import (
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/errors"
 )
 
@@ -44,10 +44,6 @@ const corsOriginsCacheTTL = 30 * time.Second
 // without a read. A preflight is answered before the request is dispatched or authenticated,
 // so without it every made-up handle would cost a read.
 const unknownCORSHandleTTL = time.Minute
-
-// maxStoredCORSOriginsLength is the width of cds_config.value, which holds the origins as one
-// JSON array. A longer list is refused rather than left for the database to reject.
-const maxStoredCORSOriginsLength = 500
 
 // corsOrigins caches the configured origins of each organization that receives requests. The
 // CORS middleware consults it on every request, preflight included, so an organization is read
@@ -204,10 +200,10 @@ func validateCORSOrigins(origins []string) ([]string, error) {
 		normalized = append(normalized, candidate)
 	}
 
-	if stored, err := json.Marshal(normalized); err == nil && len(stored) > maxStoredCORSOriginsLength {
+	if length := storedListLength(normalized); length > constants.MaxConfigValueLength {
 		return nil, newCORSOriginError(fmt.Sprintf(
 			"The allowed origins take %d characters once stored, over the limit of %d. Remove some origins.",
-			len(stored), maxStoredCORSOriginsLength))
+			length, constants.MaxConfigValueLength))
 	}
 
 	return normalized, nil

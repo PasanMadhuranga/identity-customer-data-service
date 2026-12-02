@@ -15,33 +15,27 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-package service
 
-import (
-	"testing"
+package utils
 
-	"github.com/wso2/identity-customer-data-service/internal/system/constants"
-)
+import "testing"
 
-func TestIsValidTypeIntegerRange(t *testing.T) {
+func TestStoredLength(t *testing.T) {
 	tests := []struct {
 		name  string
-		value interface{}
-		multi bool
-		want  bool
+		value string
+		want  int
 	}{
-		{"small integer", float64(42), false, true},
-		{"max safe integer", float64(1 << 53), false, true},
-		{"above safe range", float64(1 << 54), false, false},
-		{"above int64", 1e30, false, false},
-		{"negative above int64", -1e30, false, false},
-		{"fractional", 1.5, false, false},
-		{"multi-valued above int64", []interface{}{float64(1), 1e30}, true, false},
+		{"empty", "", 0},
+		{"ascii", "traits.email", 12},
+		{"two-byte characters count once", "éé", 2},
+		{"three-byte characters count once", "日本", 2},
+		{"supplementary characters count twice", "😀😀", 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isValidType(tt.value, constants.IntegerDataType, tt.multi); got != tt.want {
-				t.Fatalf("isValidType(%v) = %v, want %v", tt.value, got, tt.want)
+			if got := StoredLength(tt.value); got != tt.want {
+				t.Fatalf("StoredLength(%q) = %d, want %d", tt.value, got, tt.want)
 			}
 		})
 	}

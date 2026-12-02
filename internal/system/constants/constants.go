@@ -126,11 +126,25 @@ const FilterRegex = `^[a-zA-Z0-9._-]+$`
 // MaxAttributeDisplayNameLength is the maximum length of a generated attribute display name.
 const MaxAttributeDisplayNameLength = 50
 
-// MaxAttributeNameLength is the size of the attribute_name column in every supported database.
-const MaxAttributeNameLength = 255
+// Widths of the columns that hold client input, the same in every supported database.
+const (
+	MaxAttributeNameLength            = 255 // profile_schema.attribute_name
+	MaxRuleNameLength                 = 255 // unification_rules.rule_name
+	MaxConsentCategoryNameLength      = 255 // consent_categories.category_name
+	MaxUserIDLength                   = 255 // profiles.user_id
+	MaxConfigValueLength              = 500 // cds_config.value
+	MaxBlockingKeyAttributeNameLength = 128 // blocking_keys.attribute_name
+	MaxBlockingKeyValueLength         = 512 // blocking_keys.key_value
+)
 
-// MaxSafeInteger is the largest integer magnitude (2^53) a float64 holds exactly.
-const MaxSafeInteger = 1 << 53
+// Range of unification_rules.priority, a 32-bit integer column.
+const (
+	MinRulePriority = math.MinInt32
+	MaxRulePriority = math.MaxInt32
+)
+
+// MaxSafeInteger is 2^53 - 1, the largest integer that a float64 cannot confuse with another.
+const MaxSafeInteger = 1<<53 - 1
 
 // GetProfilesPageSize is how many profiles are read per page when walking all profiles of an organization.
 const GetProfilesPageSize = 500

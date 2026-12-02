@@ -181,6 +181,9 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 		return nil, serverError
 	}
 
+	if err := validateUserID(profileRequest.UserID, errors2.AddProfile); err != nil {
+		return nil, err
+	}
 	err = ValidateProfileAgainstSchema(profileRequest, profileModel.Profile{}, schema, false)
 	if err != nil {
 		return nil, err
@@ -242,6 +245,17 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 
 	logger.Info(fmt.Sprintf("Profile created successfully with profile id: %s", profile.ProfileID))
 	return profileFetched, nil
+}
+
+func validateUserID(userID string, errorMessage errors2.ErrorMessage) error {
+	if utils.StoredLength(userID) > constants.MaxUserIDLength {
+		return errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errorMessage.Code,
+			Message:     errorMessage.Message,
+			Description: fmt.Sprintf("user_id must not exceed %d characters.", constants.MaxUserIDLength),
+		}, http.StatusBadRequest)
+	}
+	return nil
 }
 
 // ValidateProfileAgainstSchema checks that every identity attribute, trait and application data attribute
@@ -694,7 +708,7 @@ func hasExistingValue(v interface{}) bool {
 	return true
 }
 
-// isSafeInteger reports whether v is a whole number that float64 represents exactly.
+// isSafeInteger reports whether v is a whole number within ±MaxSafeInteger.
 func isSafeInteger(v float64) bool {
 	return v == math.Trunc(v) && math.Abs(v) <= constants.MaxSafeInteger
 }
@@ -1005,6 +1019,9 @@ func writeUnderLock(ctx context.Context, profileID string, orgID string, schema 
 
 		request, err := build(target)
 		if err != nil {
+			return err
+		}
+		if err := validateUserID(request.UserID, errors2.UpdateProfile); err != nil {
 			return err
 		}
 		if err := ValidateProfileAgainstSchema(request, *target, schema, true); err != nil {

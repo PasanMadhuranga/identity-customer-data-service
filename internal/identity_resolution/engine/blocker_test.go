@@ -19,11 +19,13 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/wso2/identity-customer-data-service/internal/identity_resolution/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
+	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
 
 // TestFindCandidatesByIndexIsolatesSaturatedKeyKinds guards the regression where a crowded
@@ -184,6 +186,53 @@ func TestGenerateBlockingKeysRespectsUnificationMethod(t *testing.T) {
 	if phoneticCount == 0 || lshCount == 0 {
 		t.Errorf("a fuzzy NAME rule should emit both phonetic and LSH keys, got %d phonetic and %d LSH",
 			phoneticCount, lshCount)
+	}
+}
+
+func TestGenerateBlockingKeysFitLongValuesInTheKeyColumn(t *testing.T) {
+	long := strings.Repeat("a", constants.MaxBlockingKeyValueLength) + "@acme-corp.io"
+	keys := GenerateBlockingKeys(constants.AttributeTypeEmail, constants.UnificationMethodFuzzy,
+		"traits.email", long)
+
+	if len(keys) == 0 {
+		t.Fatal("expected keys for a long value")
+	}
+	for _, key := range keys {
+		if utils.StoredLength(key.KeyValue) > constants.MaxBlockingKeyValueLength {
+			t.Errorf("key of kind %d is %d characters, over the column width", key.Kind,
+				utils.StoredLength(key.KeyValue))
+		}
+	}
+
+	again := GenerateBlockingKeys(constants.AttributeTypeEmail, constants.UnificationMethodFuzzy,
+		"traits.email", strings.ToUpper(long))
+	if keys[0].KeyValue != again[0].KeyValue {
+		t.Error("two values the matcher calls equal must share the exact key")
+	}
+	other := GenerateBlockingKeys(constants.AttributeTypeEmail, constants.UnificationMethodFuzzy,
+		"traits.email", "b"+long)
+	if keys[0].KeyValue == other[0].KeyValue {
+		t.Error("different values must not share the exact key")
+	}
+}
+
+func TestExactBlockingKeyIsTheStoredExactKey(t *testing.T) {
+	for _, value := range []string{"jo@acme-corp.io", strings.Repeat("a", 600) + "@acme-corp.io"} {
+		keys := GenerateBlockingKeys(constants.AttributeTypeEmail, constants.UnificationMethodDeterministic,
+			"traits.email", value)
+		if got := ExactBlockingKey(constants.AttributeTypeEmail, value); got != keys[0].KeyValue {
+			t.Errorf("ExactBlockingKey() = %q, want the stored key %q", got, keys[0].KeyValue)
+		}
+	}
+}
+
+func TestStorableKeyHashesOnlyKeysThatDoNotFit(t *testing.T) {
+	key := strings.Repeat("k", constants.MaxBlockingKeyValueLength)
+	if got := storableKey(key); got != key {
+		t.Errorf("storableKey() changed a key that fits: %q", got)
+	}
+	if got := storableKey(key + "k"); !strings.HasPrefix(got, hashedKeyPrefix) {
+		t.Errorf("storableKey() = %q, want a digest", got)
 	}
 }
 

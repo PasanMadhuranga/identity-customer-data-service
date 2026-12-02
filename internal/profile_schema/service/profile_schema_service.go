@@ -42,6 +42,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
@@ -1091,7 +1092,7 @@ func (s *ProfileSchemaService) SyncProfileSchema(ctx context.Context, orgID stri
 	if err != nil {
 		return err
 	}
-	claims, err := identityClient.GetProfileSchema(orgHandle)
+	claims, err := identityClient.GetProfileSchema(orgHandle, idp.KeepsIdentityClaim)
 	logger := log.GetLogger()
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to fetch profile schema from identity server for organization %s:", orgID)

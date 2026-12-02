@@ -296,6 +296,10 @@ type IDPConfig struct {
 	// ServiceCredentials governs the credentials CDS calls the identity
 	// provider with, which the identity provider sends per organization.
 	ServiceCredentials ServiceCredentialsConfig `yaml:"service_credentials"`
+	// IncludeIdentityClaims keeps the identity claims of the identity provider (for wso2is, the
+	// claims under http://wso2.org/claims/identity/), which hold the state of the account, as
+	// identity attributes in the profile schema and on profiles. False by default.
+	IncludeIdentityClaims bool `yaml:"include_identity_claims"`
 }
 
 // ServiceCredentialsConfig governs the service-to-service credentials CDS calls

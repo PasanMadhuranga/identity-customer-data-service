@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/wso2/identity-customer-data-service/internal/system/client"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
@@ -37,12 +38,41 @@ type WSO2ISAdapter struct {
 
 // WSO2 IS sends CDS the service credentials of each organization, and CDS
 // introspects tokens with them. It publishes the keys of each tenant as a JWKS.
+// Some of its user claims are not identity attributes.
 var (
 	_ ServiceCredentialsVerifier = (*WSO2ISAdapter)(nil)
 	_ TokenIntrospector          = (*WSO2ISAdapter)(nil)
 	_ UserClaimsFetcher          = (*WSO2ISAdapter)(nil)
 	_ SigningKeyPublisher        = (*WSO2ISAdapter)(nil)
+	_ IdentityClaimFilter        = (*WSO2ISAdapter)(nil)
 )
+
+// The local claims of WSO2 IS that CDS never keeps as identity attributes: the user ID and the SCIM
+// meta claims. A profile holds them in user_id and meta.
+var wso2ISProfileFieldClaims = map[string]bool{
+	"http://wso2.org/claims/userid":           true,
+	"http://wso2.org/claims/created":          true,
+	"http://wso2.org/claims/modified":         true,
+	"http://wso2.org/claims/location":         true,
+	"http://wso2.org/claims/resourceType":     true,
+	"http://wso2.org/claims/metadata.version": true,
+}
+
+// wso2ISIdentityClaimPrefix starts the local URI of the identity claims of WSO2 IS, which hold the
+// state of the account, such as whether it is locked and when the user last logged in.
+const wso2ISIdentityClaimPrefix = "http://wso2.org/claims/identity/"
+
+// KeepsClaim drops the user ID and meta claims, and the identity claims unless
+// idp.include_identity_claims is set.
+func (a *WSO2ISAdapter) KeepsClaim(localClaimURI string) bool {
+	if wso2ISProfileFieldClaims[localClaimURI] {
+		return false
+	}
+	if strings.HasPrefix(localClaimURI, wso2ISIdentityClaimPrefix) {
+		return config.GetCDSRuntime().Config.IDP.IncludeIdentityClaims
+	}
+	return true
+}
 
 // NewWSO2ISAdapter returns an adapter for the configured IS.
 func NewWSO2ISAdapter() *WSO2ISAdapter {

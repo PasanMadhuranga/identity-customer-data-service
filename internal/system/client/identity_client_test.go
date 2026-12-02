@@ -335,7 +335,7 @@ func TestGetProfileSchemaFromTheClaimDialects(t *testing.T) {
 		_, _ = w.Write([]byte("nope"))
 	})
 
-	attributes, err := c.GetProfileSchema("acme")
+	attributes, err := c.GetProfileSchema("acme", nil)
 
 	require.NoError(t, err)
 	byName := map[string]string{}
@@ -349,6 +349,45 @@ func TestGetProfileSchemaFromTheClaimDialects(t *testing.T) {
 	assert.Equal(t, "complex", byName["identity_attributes.addresses"], "the parent of a sub-attribute is generated")
 	assert.NotContains(t, byName, "identity_attributes.unknown", "a claim with no local claim is skipped")
 	assert.Len(t, byName, 4)
+}
+
+func TestGetProfileSchemaLeavesOutTheClaimsTheFilterRefuses(t *testing.T) {
+	is, c := newIdentityServer(t, false)
+	is.handle("/t/acme/api/server/v1/claim-dialects", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, []map[string]string{{"id": "d-scim", "dialectURI": "urn:scim:wso2:schema"}})
+	})
+	is.handle("/t/acme/api/server/v1/claim-dialects/local/claims", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, []map[string]interface{}{
+			{"claimURI": "http://wso2.org/claims/givenname", "dataType": "string"},
+			{"claimURI": "http://wso2.org/claims/identity/accountLocked", "dataType": "boolean"},
+			{"claimURI": "http://wso2.org/claims/metadata.version", "dataType": "string"},
+		})
+	})
+	is.handle("/t/acme/api/server/v1/claim-dialects/d-scim/claims", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, []map[string]string{
+			{"claimURI": "urn:scim:wso2:schema:givenName", "mappedLocalClaimURI": "http://wso2.org/claims/givenname"},
+			{"claimURI": "urn:scim:wso2:schema:accountLocked",
+				"mappedLocalClaimURI": "http://wso2.org/claims/identity/accountLocked"},
+			{"claimURI": "urn:scim:wso2:schema:meta.version",
+				"mappedLocalClaimURI": "http://wso2.org/claims/metadata.version"},
+		})
+	})
+	var asked []string
+	keep := func(localClaimURI string) bool {
+		asked = append(asked, localClaimURI)
+		return localClaimURI == "http://wso2.org/claims/givenname"
+	}
+
+	attributes, err := c.GetProfileSchema("acme", keep)
+
+	require.NoError(t, err)
+	names := make([]string, 0, len(attributes))
+	for _, attribute := range attributes {
+		names = append(names, attribute.AttributeName)
+	}
+	assert.Equal(t, []string{"identity_attributes.givenname"}, names,
+		"a refused claim is left out, and no parent is generated for a refused sub-attribute")
+	assert.Len(t, asked, 3, "the filter gets the local claim URI of every claim")
 }
 
 func TestGetProfileSchemaFailures(t *testing.T) {
@@ -367,11 +406,11 @@ func TestGetProfileSchemaFailures(t *testing.T) {
 		_, _ = w.Write([]byte("nope"))
 	})
 
-	_, err := c.GetProfileSchema("nolocal")
+	_, err := c.GetProfileSchema("nolocal", nil)
 	requireServerError(t, err)
-	_, err = c.GetProfileSchema("nodialects")
+	_, err = c.GetProfileSchema("nodialects", nil)
 	requireServerError(t, err)
-	_, err = c.GetProfileSchema("garbledlocal")
+	_, err = c.GetProfileSchema("garbledlocal", nil)
 	requireServerError(t, err)
 	_, err = c.GetLocalClaimsMap("bad/handle")
 	assert.Error(t, err)

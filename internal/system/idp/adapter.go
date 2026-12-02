@@ -93,6 +93,38 @@ type SigningKeyPublisher interface {
 	FetchJWKS(endpoint string) ([]byte, error)
 }
 
+// IdentityClaimFilter is implemented by the adapter of an identity provider whose user claims include
+// claims that CDS does not keep as identity attributes. CDS applies it to the claims of the profile
+// schema and of the users it syncs.
+type IdentityClaimFilter interface {
+	// KeepsClaim reports whether CDS keeps the claim with the local claim URI as an identity
+	// attribute.
+	KeepsClaim(localClaimURI string) bool
+}
+
+// KeepsIdentityClaim reports whether the configured adapter keeps the claim with the local claim URI
+// as an identity attribute. An adapter that does not filter claims keeps every claim.
+func KeepsIdentityClaim(localClaimURI string) bool {
+	filter, ok := GetAdapter().(IdentityClaimFilter)
+	return !ok || filter.KeepsClaim(localClaimURI)
+}
+
+// KeptIdentityClaims returns the claims, keyed by local claim URI, that the configured adapter keeps
+// as identity attributes.
+func KeptIdentityClaims(claims map[string]interface{}) map[string]interface{} {
+	filter, ok := GetAdapter().(IdentityClaimFilter)
+	if !ok || claims == nil {
+		return claims
+	}
+	kept := make(map[string]interface{}, len(claims))
+	for uri, value := range claims {
+		if filter.KeepsClaim(uri) {
+			kept[uri] = value
+		}
+	}
+	return kept
+}
+
 var (
 	adapterMu sync.RWMutex
 	adapter   Adapter

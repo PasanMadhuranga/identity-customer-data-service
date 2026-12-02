@@ -767,8 +767,10 @@ func (c *IdentityClient) introspectWith(introspectionEndpoint string, authentica
 
 // GetProfileSchema builds the identity attributes of an org's profile schema from the SCIM dialects
 // of the identity server. A dialect whose claims cannot be fetched is skipped, and a parent attribute
-// that only appears through its sub-attributes is added as a complex attribute.
-func (c *IdentityClient) GetProfileSchema(orgHandle string) ([]model.ProfileSchemaAttribute, error) {
+// that only appears through its sub-attributes is added as a complex attribute. A claim whose local claim
+// URI keepClaim refuses is left out; a nil keepClaim keeps every claim.
+func (c *IdentityClient) GetProfileSchema(orgHandle string,
+	keepClaim func(localClaimURI string) bool) ([]model.ProfileSchemaAttribute, error) {
 	logger := log.GetLogger()
 	localClaimsMap, err := c.GetLocalClaimsMap(orgHandle)
 	if err != nil {
@@ -801,6 +803,16 @@ func (c *IdentityClient) GetProfileSchema(orgHandle string) ([]model.ProfileSche
 		if err != nil {
 			logger.Warn(fmt.Sprintf("Failed to fetch claims for dialect %s", dialectURI))
 			continue
+		}
+		// Filter before converting, so a left-out claim is not added as a sub-attribute either.
+		if keepClaim != nil {
+			kept := make([]map[string]interface{}, 0, len(claims))
+			for _, claim := range claims {
+				if keepClaim(fmt.Sprintf("%v", claim["mappedLocalClaimURI"])) {
+					kept = append(kept, claim)
+				}
+			}
+			claims = kept
 		}
 
 		existingAttrs := map[string]bool{}

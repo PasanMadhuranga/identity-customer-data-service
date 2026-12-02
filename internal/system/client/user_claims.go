@@ -63,12 +63,6 @@ var excludedUserClaims = map[string]bool{
 	"http://wso2.org/claims/role":   true,
 }
 
-// identityClaimPrefix starts the URI of every identity claim: a claim that the identity server keeps
-// about the account of the user, such as accountLocked or lastPasswordUpdateTime, and not an attribute of
-// the user. GetUserClaims never returns one. The identity server cannot leave them out of a SCIM user, as
-// they share the urn:scim:wso2:schema extension with attributes of the user such as country.
-const identityClaimPrefix = "http://wso2.org/claims/identity/"
-
 // scimClaimMapping maps one attribute of a SCIM dialect to a local claim.
 type scimClaimMapping struct {
 	DialectURI string
@@ -201,12 +195,12 @@ func userClaimsError(description string, cause error) error {
 }
 
 // scimUserToClaims maps the attributes of a SCIM user to local claims. An attribute with no
-// mapping, a mapping with no value in the user, or a mapping to an excluded or identity claim gives
-// no claim.
+// mapping, a mapping with no value in the user, or a mapping to an excluded claim gives no claim.
+// The identity provider adapter decides which of the claims become identity attributes.
 func scimUserToClaims(user map[string]interface{}, mappings []scimClaimMapping) map[string]interface{} {
 	claims := make(map[string]interface{})
 	for _, mapping := range mappings {
-		if excludedUserClaims[mapping.LocalURI] || strings.HasPrefix(mapping.LocalURI, identityClaimPrefix) {
+		if excludedUserClaims[mapping.LocalURI] {
 			continue
 		}
 		var source interface{}

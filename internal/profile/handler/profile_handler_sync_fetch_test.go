@@ -53,6 +53,12 @@ func (f *userClaimsIDP) FetchUserClaims(_ context.Context, primaryHandle, userID
 	return f.claims, f.found, f.err
 }
 
+// KeepsClaim filters the claims as the identity provider it wraps does.
+func (f *userClaimsIDP) KeepsClaim(localClaimURI string) bool {
+	filter, ok := f.Adapter.(idp.IdentityClaimFilter)
+	return !ok || filter.KeepsClaim(localClaimURI)
+}
+
 // installUserClaimsIDP installs an identity provider that gives the claims of a user.
 func installUserClaimsIDP(t *testing.T, fake *userClaimsIDP) {
 	t.Helper()
@@ -153,6 +159,41 @@ func TestUpdateUserClaimsCreatesThePermanentProfileWithTheFetchedAttributes(t *t
 	require.NotNil(t, created)
 	assert.Equal(t, "kim", created.IdentityAttributes["username"], "the attributes the event lacks are fetched")
 	assert.Equal(t, "new@b.c", created.IdentityAttributes["email"], "the changed claim of the event wins")
+}
+
+// The fetched user carries the user ID, meta and identity claims, which do not become identity attributes.
+func TestUpdateUserClaimsLeavesOutTheFetchedClaimsThatAreNotIdentityAttributes(t *testing.T) {
+	env := newSyncEnv(t)
+	env.addUsernameAttribute(t)
+	claims := idpClaims("old@b.c")
+	claims["http://wso2.org/claims/userid"] = "u-1"
+	claims["http://wso2.org/claims/created"] = "2026-01-01T00:00:00.000Z"
+	claims["http://wso2.org/claims/identity/accountLocked"] = "false"
+	installUserClaimsIDP(t, &userClaimsIDP{claims: claims, found: true})
+
+	recorder := env.sync(t, adminAuthorization(), env.event(constants.UpdateUserClaimsEvent, "u-1",
+		emailClaim("new@b.c")))
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	created := env.findUser(t, "u-1")
+	require.NotNil(t, created)
+	assert.Equal(t, map[string]interface{}{"email": "new@b.c", "username": "kim"}, created.IdentityAttributes)
+}
+
+// An update of only claims that are not identity attributes creates no profile, and fetches nothing.
+func TestUpdateUserClaimsOfOnlyIdentityClaimsFetchesNothing(t *testing.T) {
+	env := newSyncEnv(t)
+	fake := &userClaimsIDP{claims: idpClaims("a@b.c"), found: true}
+	installUserClaimsIDP(t, fake)
+
+	recorder := env.sync(t, adminAuthorization(), env.event(constants.UpdateUserClaimsEvent, "u-1",
+		map[string]interface{}{"claims": map[string]interface{}{
+			"http://wso2.org/claims/identity/lastLoginTime": "1764460800000",
+		}}))
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Empty(t, fake.calls)
+	assert.Nil(t, env.findUser(t, "u-1"))
 }
 
 func TestUpdateUserClaimsCreatesNothingWhenTheUserCannotBeFetched(t *testing.T) {

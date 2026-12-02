@@ -101,3 +101,95 @@ func TestIntrospectTokenOfASubOrganizationAtThePrimaryOrganization(t *testing.T)
 		t.Errorf("got the introspection paths %v, want [/t/acme/oauth2/introspect]", paths)
 	}
 }
+
+// withIDPConfig runs a test with the idp settings, and puts the runtime configuration back after it.
+func withIDPConfig(t *testing.T, idpConfig config.IDPConfig) {
+	t.Helper()
+	var previous *config.CDSRuntime
+	func() {
+		defer func() { _ = recover() }()
+		previous = config.GetCDSRuntime()
+	}()
+	cfg := config.Config{IDP: idpConfig}
+	if previous != nil {
+		cfg = previous.Config
+		cfg.IDP = idpConfig
+	}
+	config.OverrideCDSRuntime(cfg)
+	t.Cleanup(func() {
+		if previous != nil {
+			config.OverrideCDSRuntime(previous.Config)
+		}
+	})
+}
+
+// The user ID and meta claims are never identity attributes. The identity claims are, only when
+// idp.include_identity_claims is set.
+func TestWSO2ISKeepsClaim(t *testing.T) {
+	a := &WSO2ISAdapter{}
+	always := map[string]bool{
+		"http://wso2.org/claims/givenname":        true,
+		"http://wso2.org/claims/emailaddress":     true,
+		"http://wso2.org/claims/addresses.work":   true,
+		"http://wso2.org/claims/externalid":       true,
+		"http://wso2.org/claims/userid":           false,
+		"http://wso2.org/claims/created":          false,
+		"http://wso2.org/claims/modified":         false,
+		"http://wso2.org/claims/location":         false,
+		"http://wso2.org/claims/resourceType":     false,
+		"http://wso2.org/claims/metadata.version": false,
+	}
+	identityClaims := []string{
+		"http://wso2.org/claims/identity/accountLocked",
+		"http://wso2.org/claims/identity/lastLoginTime",
+		"http://wso2.org/claims/identity/emailaddress.pendingValue",
+	}
+
+	for _, include := range []bool{false, true} {
+		withIDPConfig(t, config.IDPConfig{IncludeIdentityClaims: include})
+		for uri, want := range always {
+			if got := a.KeepsClaim(uri); got != want {
+				t.Errorf("include_identity_claims=%v: KeepsClaim(%s) = %v, want %v", include, uri, got, want)
+			}
+		}
+		for _, uri := range identityClaims {
+			if got := a.KeepsClaim(uri); got != include {
+				t.Errorf("include_identity_claims=%v: KeepsClaim(%s) = %v, want %v", include, uri, got, include)
+			}
+		}
+	}
+}
+
+// KeptIdentityClaims keeps the claims the adapter keeps, and every claim for an adapter that does not
+// filter claims.
+func TestKeptIdentityClaims(t *testing.T) {
+	withIDPConfig(t, config.IDPConfig{})
+	claims := map[string]interface{}{
+		"http://wso2.org/claims/givenname":              "Ann",
+		"http://wso2.org/claims/userid":                 "u-1",
+		"http://wso2.org/claims/identity/accountLocked": "false",
+	}
+
+	SetAdapter(&WSO2ISAdapter{})
+	t.Cleanup(func() { SetAdapter(nil) })
+	kept := KeptIdentityClaims(claims)
+	if len(kept) != 1 || kept["http://wso2.org/claims/givenname"] != "Ann" {
+		t.Errorf("got %v, want only the given name", kept)
+	}
+	if len(claims) != 3 {
+		t.Errorf("the claims of the event were changed: %v", claims)
+	}
+	if KeptIdentityClaims(nil) != nil {
+		t.Error("no claims should stay no claims")
+	}
+
+	SetAdapter(noClaimFilterAdapter{})
+	if kept := KeptIdentityClaims(claims); len(kept) != 3 {
+		t.Errorf("an adapter that does not filter claims should keep them all, got %v", kept)
+	}
+	if !KeepsIdentityClaim("http://wso2.org/claims/userid") {
+		t.Error("an adapter that does not filter claims should keep every claim")
+	}
+}
+
+type noClaimFilterAdapter struct{ Adapter }

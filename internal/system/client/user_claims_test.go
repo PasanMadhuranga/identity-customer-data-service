@@ -95,38 +95,23 @@ func TestSCIMUserToClaimsMapsEachAttributeToItsClaim(t *testing.T) {
 	claims := scimUserToClaims(user, scimMappings())
 
 	assert.Equal(t, map[string]interface{}{
-		"http://wso2.org/claims/userid":         "u-1",
-		"http://wso2.org/claims/created":        "2026-01-01T00:00:00.000Z",
-		"http://wso2.org/claims/modified":       "2026-02-01T00:00:00.000Z",
-		"http://wso2.org/claims/location":       "https://localhost:9443/scim2/Users/u-1",
-		"http://wso2.org/claims/resourceType":   "User",
-		"http://wso2.org/claims/username":       "kim",
-		"http://wso2.org/claims/givenname":      "Kim",
-		"http://wso2.org/claims/lastname":       "Lee",
-		"http://wso2.org/claims/emailaddress":   "kim@example.com",
-		"http://wso2.org/claims/emails.work":    "kim@work.example.com",
-		"http://wso2.org/claims/mobile":         "+94 77 000 0000",
-		"http://wso2.org/claims/locality":       "Colombo",
-		"http://wso2.org/claims/employeeNumber": "E-7",
-		"http://wso2.org/claims/country":        "Sri Lanka",
-	}, claims, "groups, roles and identity claims are not attributes of the user, and a value the user "+
-		"lacks gives no claim")
-}
-
-func TestSCIMUserToClaimsLeavesOutIdentityClaims(t *testing.T) {
-	user := map[string]interface{}{wso2Dialect: map[string]interface{}{
-		"country": "Sri Lanka", "accountLocked": true, "lastPasswordUpdateTime": "1796088473574",
-	}}
-
-	claims := scimUserToClaims(user, []scimClaimMapping{
-		{DialectURI: wso2Dialect, Path: "country", LocalURI: "http://wso2.org/claims/country"},
-		{DialectURI: wso2Dialect, Path: "accountLocked", LocalURI: "http://wso2.org/claims/identity/accountLocked"},
-		{DialectURI: wso2Dialect, Path: "lastPasswordUpdateTime",
-			LocalURI: "http://wso2.org/claims/identity/lastPasswordUpdateTime"},
-	})
-
-	assert.Equal(t, map[string]interface{}{"http://wso2.org/claims/country": "Sri Lanka"}, claims,
-		"an attribute of the user is kept, while the identity claims in the same extension are left out")
+		"http://wso2.org/claims/userid":                          "u-1",
+		"http://wso2.org/claims/created":                         "2026-01-01T00:00:00.000Z",
+		"http://wso2.org/claims/modified":                        "2026-02-01T00:00:00.000Z",
+		"http://wso2.org/claims/location":                        "https://localhost:9443/scim2/Users/u-1",
+		"http://wso2.org/claims/resourceType":                    "User",
+		"http://wso2.org/claims/username":                        "kim",
+		"http://wso2.org/claims/givenname":                       "Kim",
+		"http://wso2.org/claims/lastname":                        "Lee",
+		"http://wso2.org/claims/emailaddress":                    "kim@example.com",
+		"http://wso2.org/claims/emails.work":                     "kim@work.example.com",
+		"http://wso2.org/claims/mobile":                          "+94 77 000 0000",
+		"http://wso2.org/claims/locality":                        "Colombo",
+		"http://wso2.org/claims/employeeNumber":                  "E-7",
+		"http://wso2.org/claims/country":                         "Sri Lanka",
+		"http://wso2.org/claims/identity/accountLocked":          "false",
+		"http://wso2.org/claims/identity/lastPasswordUpdateTime": "1796088473574",
+	}, claims, "groups and roles are not attributes of the user, and a value the user lacks gives no claim")
 }
 
 func TestSCIMUserToClaimsJoinsTheValuesOfAMultiValuedAttribute(t *testing.T) {

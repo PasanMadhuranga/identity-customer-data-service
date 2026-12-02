@@ -81,6 +81,8 @@ application_identifier_type: "app_id"
 # identity provider.
 idp:
   type: "wso2is"
+  # Keep the identity provider's account-state claims (wso2is: http://wso2.org/claims/identity/*) as identity attributes.
+  include_identity_claims: false
   # The service-to-service credentials CDS calls the identity provider with, one
   # pair per organization. The Identity Server creates an application for each
   # organization as it enables CDS and sends the credentials to CDS, which keeps

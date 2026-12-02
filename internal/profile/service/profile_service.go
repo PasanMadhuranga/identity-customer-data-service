@@ -480,11 +480,17 @@ func validateComplexObject(
 		subAttrSchema[childKey] = attr
 	}
 
+	if isUpdate && existingObj != nil && valuesEqualForMutability(existingObj, objVal) {
+		return nil
+	}
+
 	for childKey, childVal := range objVal {
-		if isUpdate && storedUnchanged(existingObj, childKey, childVal) {
+		childAttr, ok := subAttrSchema[childKey]
+		// A read-only sub-value is checked unless its whole object is unchanged.
+		if isUpdate && (!ok || childAttr.Mutability != constants.MutabilityReadOnly) &&
+			storedUnchanged(existingObj, childKey, childVal) {
 			continue
 		}
-		childAttr, ok := subAttrSchema[childKey]
 		if !ok {
 			return errors2.NewClientError(errors2.ErrorMessage{
 				Code:        errors2.UpdateProfile.Code,

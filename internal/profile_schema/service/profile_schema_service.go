@@ -888,10 +888,17 @@ func sharedResourcesOf(ctx context.Context, orgID string,
 // deletePolicies deletes the sharing policies of the resources. Called in the transaction that deletes the
 // attributes, so that the attributes and their policies go together or stay together.
 func (r sharedResources) deletePolicies(ctx context.Context) error {
-	if err := sharingService.DeletePoliciesOfResources(ctx, model.SharingResourceType, r.attributeIDs); err != nil {
-		return err
+	for _, id := range r.attributeIDs {
+		if err := sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, id); err != nil {
+			return err
+		}
 	}
-	return sharingService.DeletePoliciesOfResources(ctx, urModel.SharingResourceType, r.ruleIDs)
+	for _, id := range r.ruleIDs {
+		if err := sharingService.DeletePoliciesOfResource(ctx, urModel.SharingResourceType, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deleteAndPurge deletes schema attributes in one transaction, with the work deleteAttrs adds to it, and records

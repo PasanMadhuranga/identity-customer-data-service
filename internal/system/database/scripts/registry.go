@@ -132,7 +132,6 @@ func AllQueries() map[string]model.DBQuery {
 		"GetOrganizationsByIDs":                     GetOrganizationsByIDs,
 		"InsertSharePolicyTargets":                  InsertSharePolicyTargets,
 		"GetSharePoliciesByOwners":                  GetSharePoliciesByOwners,
-		"GetSharePolicyIDsByResources":              GetSharePolicyIDsByResources,
 		"GetProfileSchemaAttributesByIDs":           GetProfileSchemaAttributesByIDs,
 		"GetUnificationRulesByIDs":                  GetUnificationRulesByIDs,
 

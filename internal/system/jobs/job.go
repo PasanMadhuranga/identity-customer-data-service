@@ -235,18 +235,14 @@ func claimHead(ctx context.Context, job Job, owner string, now time.Time, lease 
 		if lane[0].JobID != job.JobID || !lane[0].startable(owner, now) {
 			return nil, nil
 		}
-		last := lane[min(len(lane), MaxBatch)-1]
-		if err := exec(ctx, scripts.StartBackgroundJobBatch, job.JobType, job.PrimaryOrgID, last.JobSeq,
-			now); err != nil {
-			return nil, err
-		}
-		// A job recorded before the lock and stored after it can have a lower job_seq than the last. It is in the
-		// batch too, and heads it, so the batch is read again.
-		if lane, err = query(ctx, scripts.LockBackgroundJobLane, job.JobType, job.PrimaryOrgID); err != nil {
-			return nil, err
-		}
-		if batch = runningOf(lane); len(batch) == 0 {
-			return nil, nil
+		// Only the jobs read here join the batch, one by one, so that a job stored after the read, even with
+		// a lower job_seq, waits for the next batch and the batch never passes MaxBatch.
+		batch = lane[:min(len(lane), MaxBatch)]
+		for i := range batch {
+			if err := exec(ctx, scripts.StartBackgroundJob, now, batch[i].JobID); err != nil {
+				return nil, err
+			}
+			batch[i].Status = StatusRunning
 		}
 	}
 	head := batch[0]

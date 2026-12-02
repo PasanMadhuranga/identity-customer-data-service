@@ -163,7 +163,7 @@ func AllQueries() map[string]model.DBQuery {
 		"IRLockReviewTask":                     IRLockReviewTask,
 		"InsertBackgroundJob":                  InsertBackgroundJob,
 		"LockBackgroundJobLane":                LockBackgroundJobLane,
-		"StartBackgroundJobBatch":              StartBackgroundJobBatch,
+		"StartBackgroundJob":                   StartBackgroundJob,
 		"GetBackgroundJobs":                    GetBackgroundJobs,
 		"GetBackgroundJobsOfTree":              GetBackgroundJobsOfTree,
 		"LockBackgroundJob":                    LockBackgroundJob,

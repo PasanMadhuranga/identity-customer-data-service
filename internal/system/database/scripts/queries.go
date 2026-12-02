@@ -926,10 +926,9 @@ var LockBackgroundJobLane = newQuery("CDS-JOB-02",
 	WHERE job_type = $1 AND primary_org_id = $2 AND status IN ('pending', 'running')
 	ORDER BY job_seq`)
 
-// StartBackgroundJobBatch makes the pending jobs of a lane up to job_seq $3 one batch: they run together.
-var StartBackgroundJobBatch = newQuery("CDS-JOB-03",
-	`UPDATE background_jobs SET status = 'running', updated_at = $4
-	WHERE job_type = $1 AND primary_org_id = $2 AND status = 'pending' AND job_seq <= $3`)
+// StartBackgroundJob makes a pending job part of the batch that runs: it is running until the batch ends.
+var StartBackgroundJob = newQuery("CDS-JOB-03",
+	`UPDATE background_jobs SET status = 'running', updated_at = $1 WHERE job_id = $2 AND status = 'pending'`)
 
 // GetBackgroundJobs returns every job, in job_seq order. A job is removed when it is done, so the table is small.
 var GetBackgroundJobs = newQuery("CDS-JOB-04",

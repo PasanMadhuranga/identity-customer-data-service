@@ -332,3 +332,57 @@ func TestExplanationIsStoredAsJSONOrNull(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, encoded, `"code":"X"`)
 }
+
+// TestARejectionMovedOntoAMasterThatRejectedTheSameProfileKeepsOne covers a child and its master that
+// were both rejected against the same profile. Moving the child's rejection would make the pair twice,
+// which the uniqueness of a pair refuses, and on PostgreSQL that fails the merge transaction the move
+// runs in. One rejection is kept, the one recorded against the stronger match.
+func TestARejectionMovedOntoAMasterThatRejectedTheSameProfileKeepsOne(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		childScore, master float64
+		want               float64
+	}{
+		{name: "the child's evidence is stronger", childScore: 0.9, master: 0.8, want: 0.9},
+		{name: "the master's evidence is stronger", childScore: 0.8, master: 0.9, want: 0.9},
+		{name: "the evidence is equal", childScore: 0.85, master: 0.85, want: 0.85},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newIndexEnv(t)
+			// Stored lower ID first, so moving "a-child" onto "m-master" keeps "m-master" in the
+			// first column and the moved row is exactly the master's existing pair.
+			require.NoError(t, InsertRejectionPair(env.ctx, env.orgID, "a-child", "x-other", "admin",
+				tc.childScore, map[string]float64{"traits.name": tc.childScore}))
+			require.NoError(t, InsertRejectionPair(env.ctx, env.orgID, "m-master", "x-other", "admin",
+				tc.master, map[string]float64{"traits.name": tc.master}))
+
+			require.NoError(t, RepointRejectionPairs(env.ctx, env.orgID, "a-child", "m-master"))
+
+			onMaster, err := GetRejectionsForProfile(env.ctx, env.orgID, "m-master")
+			require.NoError(t, err)
+			require.Contains(t, onMaster, "x-other")
+			assert.InDelta(t, tc.want, onMaster["x-other"].MatchScore, 1e-9)
+			onOther, err := GetRejectionsForProfile(env.ctx, env.orgID, "x-other")
+			require.NoError(t, err)
+			assert.Len(t, onOther, 1, "the pair is recorded once")
+			onChild, err := GetRejectionsForProfile(env.ctx, env.orgID, "a-child")
+			require.NoError(t, err)
+			assert.Empty(t, onChild)
+		})
+	}
+}
+
+// TestARejectionBetweenAChildAndItsMasterIsNotMovedOntoItself covers a pair that was rejected and then
+// merged anyway. Moving it would name the master on both sides, so it stays where it is.
+func TestARejectionBetweenAChildAndItsMasterIsNotMovedOntoItself(t *testing.T) {
+	env := newIndexEnv(t)
+	require.NoError(t, InsertRejectionPair(env.ctx, env.orgID, "a-child", "m-master", "admin", 0.8, nil))
+	require.NoError(t, InsertRejectionPair(env.ctx, env.orgID, "a-child", "x-other", "admin", 0.7, nil))
+
+	require.NoError(t, RepointRejectionPairs(env.ctx, env.orgID, "a-child", "m-master"))
+
+	onMaster, err := GetRejectionsForProfile(env.ctx, env.orgID, "m-master")
+	require.NoError(t, err)
+	assert.Contains(t, onMaster, "x-other")
+	assert.NotContains(t, onMaster, "m-master", "no rejection names the master twice")
+}

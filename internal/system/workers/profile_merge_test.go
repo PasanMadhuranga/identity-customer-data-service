@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	irStore "github.com/wso2/identity-customer-data-service/internal/identity_resolution/store"
+	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 )
 
@@ -396,4 +397,78 @@ func TestMergeLeavesOutTheValuesOfDeletedAttributes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{"city": "Kandy"}, stored.Traits)
 	require.Equal(t, map[string]interface{}{"email": "a@b.c"}, stored.IdentityAttributes)
+}
+
+// reindexCall is one call a merge made to the post-merge reindex.
+type reindexCall struct {
+	master     string
+	mergedAway []string
+}
+
+// captureReindex records the calls merges make to the post-merge reindex for the rest of the test.
+func captureReindex(t *testing.T) *[]reindexCall {
+	t.Helper()
+	calls := &[]reindexCall{}
+	previous := reindexAfterMergeFunc
+	RegisterReindexAfterMergeFunc(func(_ context.Context, masterID string, mergedAwayIDs []string, _ string,
+		_ profileModel.Profile) {
+		*calls = append(*calls, reindexCall{master: masterID, mergedAway: append([]string(nil), mergedAwayIDs...)})
+	})
+	t.Cleanup(func() { reindexAfterMergeFunc = previous })
+	return calls
+}
+
+// TestEveryProfileThatBecomesAChildIsReindexed covers each merge shape. The profiles handed to the
+// reindex are the ones that became children, whose index and rejections move to the master. That is not
+// always the incoming profile: a permanent incoming profile takes over a temporary existing one, and two
+// temporary profiles with no children both move under a new master. Handing over only the incoming
+// profile left the rejections of a demoted existing profile on a child, where no evaluation reads them.
+func TestEveryProfileThatBecomesAChildIsReindexed(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		existingUser, newUser string
+		incomingHasChild      bool
+		wantMaster            string // "" for a new master
+		wantMergedAway        []string
+	}{
+		{name: "a permanent profile takes over a temporary one", existingUser: "", newUser: "u-1",
+			wantMaster: "incoming", wantMergedAway: []string{"existing"}},
+		{name: "a temporary profile joins a permanent one", existingUser: "u-1", newUser: "",
+			wantMaster: "existing", wantMergedAway: []string{"incoming"}},
+		{name: "two permanent profiles of one user", existingUser: "u-1", newUser: "u-1",
+			wantMaster: "existing", wantMergedAway: []string{"incoming"}},
+		{name: "a temporary master takes another temporary profile", existingUser: "", newUser: "",
+			incomingHasChild: true, wantMaster: "incoming", wantMergedAway: []string{"existing"}},
+		{name: "two temporary profiles move under a new master", existingUser: "", newUser: "",
+			wantMaster: "", wantMergedAway: []string{"incoming", "existing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := candidateWorkerDB(t)
+			calls := captureReindex(t)
+			existing := workerProfile(t, db, "existing", tc.existingUser, `{"email":"a"}`, time.Hour)
+			incoming := workerProfile(t, db, "incoming", tc.newUser, `{"email":"a"}`, 0)
+			if tc.incomingHasChild {
+				workerProfile(t, db, "kid", "", `{"email":"a"}`, 2*time.Hour)
+				makeChild(t, db, "kid", "incoming")
+			}
+
+			master, err := MergeMatchedProfiles(context.Background(), tenantOrg.ID, existing, incoming, "test")
+
+			require.NoError(t, err)
+			require.NotNil(t, master)
+			if tc.wantMaster != "" {
+				require.Equal(t, tc.wantMaster, master.ProfileID)
+			} else {
+				require.NotContains(t, []string{"existing", "incoming"}, master.ProfileID)
+			}
+			require.Len(t, *calls, 1)
+			require.Equal(t, master.ProfileID, (*calls)[0].master)
+			require.ElementsMatch(t, tc.wantMergedAway, (*calls)[0].mergedAway)
+			for _, child := range tc.wantMergedAway {
+				status, parent := referenceOf(t, db, child)
+				require.Equal(t, "MERGED_TO", status, child)
+				require.Equal(t, master.ProfileID, parent, child)
+			}
+		})
+	}
 }

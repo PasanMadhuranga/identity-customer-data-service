@@ -893,6 +893,11 @@ var IRDeleteRejectionPairsForProfile = newQuery("CDS-IDR-21",
 var IRDeleteRejectionPairsForProfiles = newQuery("CDS-IDR-23",
 	`DELETE FROM rejection_pairs WHERE org_id = $1 AND (profile_id_1 IN (%s) OR profile_id_2 IN (%s))`)
 
+// IRDeleteRejectionPair removes the rejection between two profiles, whichever order it names them in.
+var IRDeleteRejectionPair = newQuery("CDS-IDR-27",
+	`DELETE FROM rejection_pairs WHERE org_id = $1
+				 AND ((profile_id_1 = $2 AND profile_id_2 = $3) OR (profile_id_1 = $3 AND profile_id_2 = $2))`)
+
 // IRRepointRejectionPairs moves a rejection from a profile that has become a child onto
 // the master that now represents it, so the decision survives the merge.
 var IRRepointRejectionPairs = newQuery("CDS-IDR-22",

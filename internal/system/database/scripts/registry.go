@@ -144,6 +144,7 @@ func AllQueries() map[string]model.DBQuery {
 		"IRCountPendingReviewTasks":            IRCountPendingReviewTasks,
 		"IRCountPendingReviewTasksByProfile":   IRCountPendingReviewTasksByProfile,
 		"IRCountProfilesByBlockingKey":         IRCountProfilesByBlockingKey,
+		"IRDeleteRejectionPair":                IRDeleteRejectionPair,
 		"IRDeleteRejectionPairsForProfile":     IRDeleteRejectionPairsForProfile,
 		"IRFindCandidateIDsByKeys":             IRFindCandidateIDsByKeys,
 		"IRFindRelatedPendingReviewTasks":      IRFindRelatedPendingReviewTasks,

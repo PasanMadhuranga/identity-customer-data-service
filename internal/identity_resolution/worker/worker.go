@@ -523,23 +523,34 @@ func (sc scoredCandidate) withReason(code string) scoredCandidate {
 	return sc
 }
 
-// ReindexAfterMerge moves the index from a merged-away profile to the master: it deletes the merged-away
-// profile's blocking keys, repoints its rejections to the master, and re-indexes the master from the merged
-// profile. Failures are logged, not returned.
-func ReindexAfterMerge(ctx context.Context, masterProfileID string, triggerProfileID string, orgID string,
+// ReindexAfterMerge moves the index from the merged-away profiles to the master: it deletes the blocking keys
+// of each profile that became a child, repoints its rejections to the master, and re-indexes the master from
+// the merged profile. Failures are logged, not returned.
+//
+// mergedAwayIDs holds every profile of the pair that is not the master. That is not always the profile whose
+// evaluation led to the merge: when a permanent profile takes over a temporary one, the existing temporary
+// profile becomes the child, and under a new neutral master both of the pair do. Moving only the incoming
+// profile's rejections left those of a demoted existing profile on a child, where no evaluation reads them,
+// so a pair an administrator rejected was raised again through the master.
+func ReindexAfterMerge(ctx context.Context, masterProfileID string, mergedAwayIDs []string, orgID string,
 	mergedProfile profileModel.Profile) {
 	logger := log.GetLogger()
 
-	if err := irStore.DeleteBlockingKeys(ctx, orgID, triggerProfileID); err != nil {
-		logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to delete trigger '%s' blocking keys", triggerProfileID),
-			log.Error(err))
-	}
+	for _, mergedAwayID := range mergedAwayIDs {
+		if mergedAwayID == "" || mergedAwayID == masterProfileID {
+			continue
+		}
+		if err := irStore.DeleteBlockingKeys(ctx, orgID, mergedAwayID); err != nil {
+			logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to delete the blocking keys of merged profile '%s'",
+				mergedAwayID), log.Error(err))
+		}
 
-	// The merged-away profile is no longer the addressable entity, so any rejection naming
-	// it has to follow it onto the master or the dismissed pair comes straight back.
-	if err := irStore.RepointRejectionPairs(ctx, orgID, triggerProfileID, masterProfileID); err != nil {
-		logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to repoint rejection pairs from '%s' to '%s'",
-			triggerProfileID, masterProfileID), log.Error(err))
+		// The merged-away profile is no longer the addressable entity, so any rejection naming
+		// it has to follow it onto the master or the dismissed pair comes straight back.
+		if err := irStore.RepointRejectionPairs(ctx, orgID, mergedAwayID, masterProfileID); err != nil {
+			logger.Warn(fmt.Sprintf("ReindexAfterMerge: failed to repoint rejection pairs from '%s' to '%s'",
+				mergedAwayID, masterProfileID), log.Error(err))
+		}
 	}
 
 	rawRules, err := urService.GetUnificationRuleService().GetUnificationRules(ctx, orgID)

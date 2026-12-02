@@ -688,11 +688,20 @@ func GetRejectionsForProfile(ctx context.Context, orgID, profileID string) (map[
 // decision is silently orphaned and the same pair is proposed again through the master.
 // Rows that would name the master on both sides are left alone rather than made
 // self-referential.
+//
+// When the master already has a rejection against the same profile, the two would become one
+// pair and break its uniqueness, which fails the statement and, on PostgreSQL, the whole merge
+// transaction it runs in. Only one of them is kept: the one recorded against the stronger
+// match, since that is the evidence a later match has to beat to be reconsidered.
 func RepointRejectionPairs(ctx context.Context, orgID, fromProfileID, toProfileID string) error {
 	logger := log.GetLogger()
 
 	if fromProfileID == "" || toProfileID == "" || fromProfileID == toProfileID {
 		return nil
+	}
+
+	if err := dropDuplicateRejections(ctx, orgID, fromProfileID, toProfileID); err != nil {
+		return err
 	}
 
 	dbClient, err := provider.NewDBProvider().GetDBClient()
@@ -712,5 +721,53 @@ func RepointRejectionPairs(ctx context.Context, orgID, fromProfileID, toProfileI
 		return err
 	}
 
+	return nil
+}
+
+// dropDuplicateRejections removes, for each profile both fromProfileID and toProfileID have a rejection
+// against, the one of the two recorded against the weaker match, so moving the rest creates no duplicate.
+func dropDuplicateRejections(ctx context.Context, orgID, fromProfileID, toProfileID string) error {
+	moving, err := GetRejectionsForProfile(ctx, orgID, fromProfileID)
+	if err != nil || len(moving) == 0 {
+		return err
+	}
+	kept, err := GetRejectionsForProfile(ctx, orgID, toProfileID)
+	if err != nil {
+		return err
+	}
+	for other, rejection := range moving {
+		existing, duplicate := kept[other]
+		if !duplicate || other == toProfileID {
+			continue
+		}
+		weaker := fromProfileID
+		if rejection.MatchScore > existing.MatchScore {
+			weaker = toProfileID
+		}
+		if err := deleteRejectionPair(ctx, orgID, weaker, other); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteRejectionPair removes the rejection between two profiles.
+func deleteRejectionPair(ctx context.Context, orgID, profileIDA, profileIDB string) error {
+	dbClient, err := provider.NewDBProvider().GetDBClient()
+	if err != nil {
+		return errors2.NewServerError(errors2.ErrorMessage{
+			Code:        errors2.IRReviewTaskFailed.Code,
+			Message:     errors2.IRReviewTaskFailed.Message,
+			Description: "Failed to connect to database to remove a duplicate rejection.",
+		}, err)
+	}
+	defer func() { _ = dbClient.Close() }()
+
+	if _, err := dbClient.ExecuteQueryContext(ctx, scripts.IRDeleteRejectionPair, orgID, profileIDA,
+		profileIDB); err != nil {
+		log.GetLogger().Warn(fmt.Sprintf("Store: failed to remove the rejection of '%s' and '%s'",
+			profileIDA, profileIDB), log.Error(err))
+		return err
+	}
 	return nil
 }

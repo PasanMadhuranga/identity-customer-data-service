@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -67,14 +68,15 @@ func RegisterFuzzyResolveFunc(fn func(ctx context.Context, orgId string, profile
 	fuzzyResolveFunc = fn
 }
 
-// reindexAfterMergeFunc is called after a merge to update blocking keys.
+// reindexAfterMergeFunc is called after a merge to move the index and the rejections of the profiles that
+// became children onto the master. mergedAwayIDs are those profiles: one or both of the pair, never the master.
 var reindexAfterMergeFunc func(
-	ctx context.Context, primaryID, secondaryID string, orgId string, merged profileModel.Profile,
+	ctx context.Context, masterID string, mergedAwayIDs []string, orgId string, merged profileModel.Profile,
 )
 
 // RegisterReindexAfterMergeFunc sets the callback for post-merge blocking key reindex.
 func RegisterReindexAfterMergeFunc(
-	fn func(ctx context.Context, primaryID, secondaryID string, orgId string, merged profileModel.Profile),
+	fn func(ctx context.Context, masterID string, mergedAwayIDs []string, orgId string, merged profileModel.Profile),
 ) {
 	reindexAfterMergeFunc = fn
 }
@@ -778,7 +780,8 @@ func mergePermanentAndTemporary(ctx context.Context, orgID string,
 		}
 	}
 
-	if err := persistMergedProfileData(ctx, orgID, newMasterProfile, newProfile.ProfileID); err != nil {
+	if err := persistMergedProfileData(ctx, orgID, newMasterProfile, newProfile.ProfileID,
+		existingMasterProfile.ProfileID); err != nil {
 		return nil, err
 	}
 	return &newMasterProfile, nil
@@ -889,7 +892,8 @@ func mergeSameKindProfiles(ctx context.Context, orgID string,
 		}
 	}
 
-	if err := persistMergedProfileData(ctx, orgID, newMasterProfile, newProfile.ProfileID); err != nil {
+	if err := persistMergedProfileData(ctx, orgID, newMasterProfile, newProfile.ProfileID,
+		existingMasterProfile.ProfileID); err != nil {
 		return nil, err
 	}
 	return &newMasterProfile, nil
@@ -911,8 +915,14 @@ func moveChildren(ctx context.Context, demoted profileModel.Profile, master prof
 
 // persistMergedProfileData writes the merged application data, traits, and identity attributes
 // to the master profile. Returns an error on the first persistence failure.
+//
+// triggerProfileID is the profile whose evaluation led to the merge, and is used in the logs.
+// pairProfileIDs are the two merged profiles. Every one of them that is not the master has become
+// a child, and its index and rejections are moved to the master. Which of the two that is depends
+// on the merge shape: the incoming profile when it joins a master, the existing one when a
+// permanent incoming profile takes over a temporary one, and both under a new neutral master.
 func persistMergedProfileData(ctx context.Context, orgID string, masterProfile profileModel.Profile,
-	triggerProfileID string) error {
+	triggerProfileID string, pairProfileIDs ...string) error {
 	logger := log.GetLogger()
 
 	for _, appCtx := range masterProfile.ApplicationData {
@@ -946,9 +956,23 @@ func persistMergedProfileData(ctx context.Context, orgID string, masterProfile p
 	}
 
 	if reindexAfterMergeFunc != nil {
-		reindexAfterMergeFunc(ctx, masterProfile.ProfileID, triggerProfileID, orgID, masterProfile)
+		reindexAfterMergeFunc(ctx, masterProfile.ProfileID,
+			mergedAwayProfileIDs(masterProfile.ProfileID, append([]string{triggerProfileID}, pairProfileIDs...)),
+			orgID, masterProfile)
 	}
 	return nil
+}
+
+// mergedAwayProfileIDs returns the profiles of a merge that are not its master, each once, in order.
+func mergedAwayProfileIDs(masterProfileID string, profileIDs []string) []string {
+	var mergedAway []string
+	for _, profileID := range profileIDs {
+		if profileID == "" || profileID == masterProfileID || slices.Contains(mergedAway, profileID) {
+			continue
+		}
+		mergedAway = append(mergedAway, profileID)
+	}
+	return mergedAway
 }
 
 // MergeProfiles merges two profiles based on schema rules and returns the merged profile.

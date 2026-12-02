@@ -51,9 +51,9 @@ func FilterProfileByConsent(ctx context.Context, response model.ProfileResponse,
 // requested and mandatory categories.
 //
 // A profile is left out when a term in filters tests an attribute the caller cannot read on
-// that profile, so that the listing never selects a profile by a value it would not return.
-// Leaving profiles out can make a page shorter than the page size; the cursors stay on the
-// profiles the store returned.
+// that profile, so that the listing never selects a profile by a value it would not return. A
+// filtered listing requires the same in its query (ListingConsent), so that its pages and cursors
+// hold only such profiles; here it is checked again for every page.
 func FilterProfilesForCaller(ctx context.Context, profiles []model.ProfileResponse, orgID string,
 	callerAppID string, consentIDs []string, filters []string) ([]model.ProfileResponse, error) {
 	if len(profiles) == 0 {
@@ -79,6 +79,48 @@ func FilterProfilesForCaller(ctx context.Context, profiles []model.ProfileRespon
 		result = append(result, applyConsent(profile, allowed))
 	}
 	return result, nil
+}
+
+// ListingConsent returns what a listing must require of a profile so that it selects only the
+// profiles on which a caller that is not a system application can read every term in filters, as
+// FilterProfilesForCaller checks after the query. For each term that a requested category grants and
+// no mandatory category does, the profile must have consented to one of the requested categories that
+// grant it. A term no category grants, such as one on another application's data, gives a group with
+// no categories, which matches no profile. Requiring it in the query, rather than leaving profiles out
+// of a page afterwards, keeps the pages and their cursors to the profiles the caller can see.
+func ListingConsent(ctx context.Context, orgID string, callerAppID string, consentIDs []string,
+	filters []string) ([][]string, error) {
+	if len(filters) == 0 {
+		return nil, nil
+	}
+	filter, err := newConsentFilter(ctx, orgID, consentIDs, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var consentedTo [][]string
+	for _, f := range filters {
+		field, _, _ := strings.Cut(f, " ")
+		if filterFieldVisible(field, nil, callerAppID) {
+			continue
+		}
+		granting := make([]string, 0, len(filter.categoryIDs))
+		mandatory := false
+		for _, id := range filter.categoryIDs {
+			if !filterFieldVisible(field, filter.attributeKeys[id], callerAppID) {
+				continue
+			}
+			if filter.mandatory[id] {
+				mandatory = true
+				break
+			}
+			granting = append(granting, id)
+		}
+		if !mandatory {
+			consentedTo = append(consentedTo, granting)
+		}
+	}
+	return consentedTo, nil
 }
 
 // FilterFuzzyResultsForCaller does for fuzzy search results what FilterProfilesForCaller does

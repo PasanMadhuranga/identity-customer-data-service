@@ -74,7 +74,7 @@ func Test_FilterWithEmptyMaps(t *testing.T) {
 		"identity_attributes.email eq alice@example.com": identityOnly.ProfileID,
 		"identity_attributes.email co example":           identityOnly.ProfileID,
 	} {
-		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, 10, nil)
+		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, nil, 10, nil)
 		require.NoError(t, err, filter)
 		require.Len(t, profiles, 1, filter)
 		require.Equal(t, want, profiles[0].ProfileID, filter)

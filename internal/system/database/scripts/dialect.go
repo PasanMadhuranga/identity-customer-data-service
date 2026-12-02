@@ -189,6 +189,27 @@ func jsonPathExpression(path []string) string {
 	return builder.String()
 }
 
+// ConsentedToCondition builds the condition that the profile in profileColumn consented to at least one
+// of the categories bound at categoryArgIDs, with true bound at statusArgID. With no categories it
+// matches no row.
+func ConsentedToCondition(dbType, profileColumn string, statusArgID int, categoryArgIDs []int) (string, error) {
+	switch dbType {
+	case database.TypePostgres, database.TypeSQLite, database.TypeMySQL, database.TypeMSSQL, database.TypeOracle:
+	default:
+		return "", unsupportedDatasource(dbType)
+	}
+	if len(categoryArgIDs) == 0 {
+		return "1 = 0", nil
+	}
+	placeholders := make([]string, 0, len(categoryArgIDs))
+	for _, argID := range categoryArgIDs {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", argID))
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM profile_consents pc WHERE pc.profile_id = %s "+
+		"AND pc.consent_status = $%d AND pc.category_id IN (%s))",
+		profileColumn, statusArgID, strings.Join(placeholders, ", ")), nil
+}
+
 // KeysetCondition builds the condition used for cursor pagination: the rows
 // whose (created_at, profile_id) pair is before or after the cursor's.
 func KeysetCondition(dbType, operator string, timestampArgID, idArgID int) (string, error) {

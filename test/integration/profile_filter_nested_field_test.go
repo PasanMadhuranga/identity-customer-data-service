@@ -87,7 +87,7 @@ func Test_FilterOnAFieldOfAComplexAttribute(t *testing.T) {
 		"traits.address.city eq Colombo":                    red,
 		"traits.address.city sw Kan":                        blue,
 	} {
-		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, 10, nil)
+		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, nil, 10, nil)
 		require.NoError(t, err, filter)
 		require.Len(t, profiles, 1, filter)
 		require.Equal(t, want, profiles[0].ProfileID, filter)
@@ -98,7 +98,7 @@ func Test_FilterOnAFieldOfAComplexAttribute(t *testing.T) {
 	}
 
 	profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID,
-		[]string{"application_data." + appID + ".prefs.color eq green"}, 10, nil)
+		[]string{"application_data." + appID + ".prefs.color eq green"}, nil, 10, nil)
 	require.NoError(t, err)
 	require.Empty(t, profiles, "a value no profile holds matches nothing")
 
@@ -116,7 +116,7 @@ func Test_FilterOnAFieldOfAComplexAttribute(t *testing.T) {
 		"application_data.*.prefs.color sw bl":              {blue},
 		"application_data." + appID + ".prefs.color eq red": {red},
 	} {
-		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, 10, nil)
+		profiles, _, err := profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, nil, 10, nil)
 		require.NoError(t, err, filter)
 		got := make([]string, 0, len(profiles))
 		for _, profile := range profiles {

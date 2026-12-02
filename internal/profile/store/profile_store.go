@@ -1070,9 +1070,13 @@ func MergeIdentityDataOfProfiles(
 }
 
 // GetAllProfilesWithFilter retrieves profiles using dynamic filters and cursor-based pagination.
+//
+// consentedTo restricts the profiles to those that consented, for each of its groups, to at least
+// one category of the group. A group with no categories matches no profile.
 func GetAllProfilesWithFilter(ctx context.Context,
 	orgID string,
 	filters []string,
+	consentedTo [][]string,
 	limit int,
 	cursor *model.ProfileCursor,
 ) ([]model.Profile, bool, error) {
@@ -1281,6 +1285,31 @@ func GetAllProfilesWithFilter(ctx context.Context,
 				continue
 			}
 		}
+	}
+
+	for _, categories := range consentedTo {
+		// A group with no categories binds nothing: its condition matches no row and names no argument.
+		statusArgID := 0
+		if len(categories) > 0 {
+			statusArgID = argID
+			args = append(args, true)
+			argID++
+		}
+		categoryArgIDs := make([]int, 0, len(categories))
+		for _, category := range categories {
+			categoryArgIDs = append(categoryArgIDs, argID)
+			args = append(args, category)
+			argID++
+		}
+		condition, err := scripts.ConsentedToCondition(dbType, "p.profile_id", statusArgID, categoryArgIDs)
+		if err != nil {
+			return nil, false, errors2.NewServerError(errors2.ErrorMessage{
+				Code:        errors2.FilterProfile.Code,
+				Message:     errors2.FilterProfile.Message,
+				Description: fmt.Sprintf("Failed to prepare the consent condition: %s", err),
+			}, err)
+		}
+		conditions = append(conditions, condition)
 	}
 
 	// cursor seek (created_at + profile_id)
@@ -1644,7 +1673,7 @@ func validateFilterFields(filters []string) error {
 		if len(parts) != 3 {
 			continue
 		}
-		field := withoutAnyApplication(parts[0])
+		field := WithoutAnyApplication(parts[0])
 		if field == fieldUserID || field == fieldProfileID || filterField.MatchString(field) {
 			continue
 		}
@@ -1657,10 +1686,10 @@ func validateFilterFields(filters []string) error {
 	return nil
 }
 
-// withoutAnyApplication drops the any-application segment of a filter field, so that
+// WithoutAnyApplication drops the any-application segment of a filter field, so that
 // application_data.*.prefs.color is checked as application_data.prefs.color. A field that has no such
 // segment is returned as it is.
-func withoutAnyApplication(field string) string {
+func WithoutAnyApplication(field string) string {
 	if rest, ok := strings.CutPrefix(field, constants.AnyApplicationFilterPrefix); ok {
 		return constants.ApplicationData + "." + rest
 	}

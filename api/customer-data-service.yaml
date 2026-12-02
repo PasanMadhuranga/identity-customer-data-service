@@ -62,8 +62,10 @@ paths:
         retrieved by id: only the attributes covered by a consent that profile has given are
         returned, and `application_data` only for the caller's own application. A profile is
         left out when a `filter` or `fuzzyFilter` condition tests a value the caller could not
-        read on it, so a page can hold fewer profiles than `page_size`. A `filter` condition
-        on `application_data.<key>` is read as one on the caller's own application.
+        read on it. With `filter` alone, pages and their cursors cover only the profiles left
+        in; a `fuzzyFilter` search can return fewer profiles than `page_size`. A `filter`
+        condition on `application_data.<key>` or `application_data.*.<key>` is read as one on
+        the caller's own application.
 
         <br><b>Scope required:</b> `profile:view`
       operationId: getAllProfiles

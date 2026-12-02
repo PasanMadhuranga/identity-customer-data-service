@@ -100,7 +100,7 @@ func TestFilteredListRefusals(t *testing.T) {
 	}
 	for name, filters := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, 10, nil)
+			_, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, filters, nil, 10, nil)
 
 			_ = requireStatus(t, err, http.StatusBadRequest)
 		})
@@ -119,7 +119,7 @@ func TestFilteredListWithAnApplicationDataFilter(t *testing.T) {
 	require.NoError(t, err)
 
 	ids := func(filter string) []string {
-		page, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, []string{filter}, 10, nil)
+		page, _, err := env.svc.GetAllProfilesWithFilterCursor(env.ctx, env.orgID, []string{filter}, nil, 10, nil)
 		require.NoError(t, err)
 		out := make([]string, 0, len(page))
 		for _, profile := range page {

@@ -117,14 +117,14 @@ func Test_LargeDocuments(t *testing.T) {
 		require.Equal(t, notes, profiles[0].Traits["notes"])
 
 		for _, filter := range []string{"traits.city eq කොළඹ", "traits.city co ළඹ", "traits.city sw කො"} {
-			profiles, _, err = profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, 10, nil)
+			profiles, _, err = profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID, []string{filter}, nil, 10, nil)
 			require.NoError(t, err, filter)
 			require.Len(t, profiles, 1, filter)
 			require.Equal(t, created.ProfileID, profiles[0].ProfileID, filter)
 		}
 
 		profiles, _, err = profileSvc.GetAllProfilesWithFilterCursor(ctx, org.ID,
-			[]string{"traits.city eq ගාල්ල"}, 10, nil)
+			[]string{"traits.city eq ගාල්ල"}, nil, 10, nil)
 		require.NoError(t, err)
 		require.Empty(t, profiles)
 	})

@@ -329,7 +329,16 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 
 	if len(filters) > 0 {
 		logger.Debug("Fetching profiles with filters + cursor pagination")
-		profiles, hasMore, err = profilesService.GetAllProfilesWithFilterCursor(ctx, org.ID, filters, limit, cursor)
+		var consentedTo [][]string
+		if !isSystemApp {
+			consentedTo, err = profileService.ListingConsent(ctx, org.ID, callerAppIdentifier, consentIDs, filters)
+			if err != nil {
+				utils.HandleError(w, err)
+				return
+			}
+		}
+		profiles, hasMore, err = profilesService.GetAllProfilesWithFilterCursor(ctx, org.ID, filters, consentedTo,
+			limit, cursor)
 	} else {
 		logger.Debug("Fetching all profiles + cursor pagination")
 		profiles, hasMore, err = profilesService.GetAllProfilesCursor(ctx, org.ID, limit, cursor)
@@ -354,8 +363,8 @@ func (ph *ProfileHandler) GetAllProfiles(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// The cursors below stay on the profiles the store returned, so that leaving some out
-	// does not move the next page.
+	// The cursors below stay on the profiles the store returned. A filtered query already
+	// required what FilterProfilesForCaller checks, so it returned no profile the caller cannot see.
 	items := buildProfileListResponse(visible, requestedAttrs)
 
 	var nextCursorStr, prevCursorStr string

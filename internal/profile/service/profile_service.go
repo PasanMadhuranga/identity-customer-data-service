@@ -75,6 +75,7 @@ type ProfilesServiceInterface interface {
 		ctx context.Context,
 		orgID string,
 		filters []string,
+		consentedTo [][]string,
 		limit int,
 		cursor *profileModel.ProfileCursor,
 	) ([]profileModel.ProfileResponse, bool, error)
@@ -1602,10 +1603,13 @@ func (ps *ProfilesService) GetAllProfilesCursor(ctx context.Context,
 }
 
 // GetAllProfilesWithFilterCursor retrieves filtered master profiles with pagination using cursor.
-// Merged profiles are not included in list but provided in the reference
+// Merged profiles are not included in list but provided in the reference. consentedTo restricts the
+// profiles to those that consented, for each of its groups, to at least one category of the group
+// (ListingConsent builds it); nil adds no restriction.
 func (ps *ProfilesService) GetAllProfilesWithFilterCursor(ctx context.Context,
 	orgID string,
 	filters []string,
+	consentedTo [][]string,
 	limit int,
 	cursor *profileModel.ProfileCursor,
 ) ([]profileModel.ProfileResponse, bool, error) {
@@ -1662,7 +1666,8 @@ func (ps *ProfilesService) GetAllProfilesWithFilterCursor(ctx context.Context,
 	}
 
 	// Fetch matching profiles WITH cursor + limit
-	filteredProfiles, hasMore, err := profileStore.GetAllProfilesWithFilter(ctx, orgID, rewrittenFilters, limit, cursor)
+	filteredProfiles, hasMore, err := profileStore.GetAllProfilesWithFilter(ctx, orgID, rewrittenFilters, consentedTo,
+		limit, cursor)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1720,9 +1725,7 @@ func isValidFilterKey(key string) bool {
 		return false
 	}
 	// The any-application segment is the one character outside the pattern that a key may hold.
-	if rest, ok := strings.CutPrefix(key, constants.AnyApplicationFilterPrefix); ok {
-		key = constants.ApplicationData + "." + rest
-	}
+	key = profileStore.WithoutAnyApplication(key)
 	if !safeIdentifier.MatchString(key) {
 		logger.Debug(fmt.Sprintf("Filter key:%s does not match allowed pattern for filtering profiles.", key))
 		return false

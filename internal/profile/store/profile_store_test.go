@@ -61,7 +61,7 @@ func TestValidateFilterFieldsRejectsUnsafeFields(t *testing.T) {
 func TestFilterStoresRejectUnsafeFields(t *testing.T) {
 	filter := "traits.x'||(SELECT 1)||' co v"
 
-	_, _, err := GetAllProfilesWithFilter(context.Background(), "acme", []string{filter}, 10, nil)
+	_, _, err := GetAllProfilesWithFilter(context.Background(), "acme", []string{filter}, nil, 10, nil)
 	requireBadRequest(t, "GetAllProfilesWithFilter", err)
 
 	_, err = GetProfileIDsWithFilters(context.Background(), "acme", []string{filter}, nil)

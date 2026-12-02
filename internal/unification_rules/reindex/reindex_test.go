@@ -28,13 +28,13 @@ import (
 	"time"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
+	urService "github.com/wso2/identity-customer-data-service/internal/unification_rules/service"
 )
 
 const (
@@ -119,13 +119,13 @@ func TestDiff(t *testing.T) {
 }
 
 func TestThePayloadKeepsWhatIsAskedUntilARunCoversIt(t *testing.T) {
-	tree := treechange.Change{OrgID: "primary"}
+	tree := change{OrgID: "primary"}
 	first := jobs.Job{Payload: mergePayload(nil, tree, email), Generation: 1}
 	if got := payloadOf(first); got.Tree != 1 || !reflect.DeepEqual(got.Rebuild, map[string]int{email: 1}) {
 		t.Fatalf("first request: got %+v", got)
 	}
 	// A status change of a sub organization merges in and keeps what is asked.
-	second := jobs.Job{Payload: mergePayload(&first, treechange.Change{OrgID: "sub-a", SubOrgOnly: true}, ""),
+	second := jobs.Job{Payload: mergePayload(&first, change{OrgID: "sub-a", SubOrgOnly: true}, ""),
 		Generation: 2}
 	// A rule change during a run that started at generation 2.
 	third := jobs.Job{Payload: mergePayload(&second, tree, phone), Generation: 3}
@@ -133,7 +133,7 @@ func TestThePayloadKeepsWhatIsAskedUntilARunCoversIt(t *testing.T) {
 	if got := payloadOf(third); !reflect.DeepEqual(got, want) {
 		t.Fatalf("merged requests: got %+v, want %+v", got, want)
 	}
-	// The run that started at generation 2 did sub-a and email, but not the later tree change.
+	// The run that started at generation 2 did sub-a and email, but not the later change of the whole tree.
 	want = Payload{Tree: 3, Rebuild: map[string]int{phone: 3}}
 	if got := payloadOf(jobs.Job{Payload: dropDone(third, 2)}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the run: got %+v, want %+v", got, want)
@@ -285,9 +285,9 @@ func (f *fakeTree) runJob(t *testing.T) error {
 	return nil
 }
 
-func (f *fakeTree) reconcile(t *testing.T, change treechange.Change) {
+func (f *fakeTree) reconcile(t *testing.T, c change) {
 	t.Helper()
-	Request(change)
+	submit(c)
 	if err := f.runJob(t); err != nil {
 		t.Fatalf("the job failed: %v", err)
 	}
@@ -337,16 +337,16 @@ func TestReconcileFollowsTheRulesThatRun(t *testing.T) {
 	f.rules["primary"] = []model.UnificationRule{exactEmail()}
 	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
 	f.rules["sub-b"] = []model.UnificationRule{exactEmail()}
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "index sub-a traits.email deterministic", "index sub-b traits.email deterministic")
 
 	// Nothing changed: nothing to do.
-	f.reconcile(t, treechange.Change{OrgID: "sub-a"})
+	f.reconcile(t, change{OrgID: "sub-a"})
 	assertCalls(t, f)
 
 	// The policy of the rule no longer reaches sub-b.
 	f.rules["sub-b"] = nil
-	f.reconcile(t, treechange.Change{OrgID: "primary", RuleID: exactEmail().RuleID})
+	f.reconcile(t, change{OrgID: "primary", RuleID: exactEmail().RuleID})
 	assertCalls(t, f, "remove sub-a traits.email", "index sub-a traits.email deterministic",
 		"remove sub-b traits.email")
 
@@ -354,12 +354,12 @@ func TestReconcileFollowsTheRulesThatRun(t *testing.T) {
 	withFuzzy(t, true)
 	f.rules["primary"] = []model.UnificationRule{fuzzyEmail()}
 	f.rules["sub-a"] = []model.UnificationRule{fuzzyEmail()}
-	f.reconcile(t, treechange.Change{OrgID: "primary", RuleID: fuzzyEmail().RuleID})
+	f.reconcile(t, change{OrgID: "primary", RuleID: fuzzyEmail().RuleID})
 	assertCalls(t, f, "remove sub-a traits.email", "index sub-a traits.email fuzzy")
 
 	// A deleted rule can no longer be read. Its keys go because it no longer runs.
 	f.rules["primary"], f.rules["sub-a"] = nil, nil
-	f.reconcile(t, treechange.Change{OrgID: "primary", RuleID: fuzzyEmail().RuleID, Property: email})
+	f.reconcile(t, change{OrgID: "primary", RuleID: fuzzyEmail().RuleID, Property: email})
 	assertCalls(t, f, "remove sub-a traits.email")
 	if f.job != nil {
 		t.Errorf("the job is left after the run: %+v", f.job)
@@ -380,13 +380,13 @@ func TestReconcileUsesTheKeyShapeThatTheWorkerWrites(t *testing.T) {
 	// property, a CONFLICTED rule, and an inactive rule do not run.
 	withFuzzy(t, false)
 	f.rules["sub-a"] = []model.UnificationRule{fuzzyEmail(), defaults, conflicted, inactive}
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "index sub-a traits.email deterministic")
 
 	// Defaults apply to a rule with no type or method.
 	f.setKeys("sub-a")
 	f.rules["sub-a"] = []model.UnificationRule{defaults}
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "index sub-a traits.email deterministic")
 }
 
@@ -394,15 +394,15 @@ func TestAnOrganizationThatStopsBeingActiveLosesItsKeys(t *testing.T) {
 	f := newFakeTree(t)
 	f.addSubOrg("sub-a")
 	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "index sub-a traits.email deterministic")
 
 	f.orgs[1].Status = "INACTIVE"
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "remove sub-a traits.email")
 
 	// An inactive organization with no keys has nothing to do.
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f)
 }
 
@@ -418,7 +418,7 @@ func TestAFailedRunResumesAtTheOrganizationThatFailed(t *testing.T) {
 
 	// The rule changed, so its keys are rebuilt in the order of the organization IDs. The run stops
 	// at sub-b.
-	Request(treechange.Change{OrgID: "primary", RuleID: exactEmail().RuleID})
+	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
 	if err := f.runJob(t); err == nil {
 		t.Fatal("the run did not fail")
 	}
@@ -446,7 +446,7 @@ func TestABackfillThatStopsIsDoneAgain(t *testing.T) {
 	f.failFill["sub-b|"+email] = true
 
 	// The rule starts to run. The backfill of sub-b fails after it wrote some keys.
-	Request(treechange.Change{OrgID: "primary"})
+	submit(change{OrgID: "primary"})
 	if err := f.runJob(t); err == nil {
 		t.Fatal("the run did not fail")
 	}
@@ -466,25 +466,77 @@ func TestAStatusChangeReconcilesOnlyItsSubOrganization(t *testing.T) {
 	f.addSubOrg("sub-b")
 	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
 	f.rules["sub-b"] = []model.UnificationRule{exactEmail()}
-	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	f.reconcile(t, change{OrgID: "primary"})
 	assertCalls(t, f, "index sub-a traits.email deterministic", "index sub-b traits.email deterministic")
 
 	// Both sub organizations stop being active, but only sub-b reports it, so only sub-b is checked.
 	f.orgs[1].Status, f.orgs[2].Status = orgModel.StatusDisabled, orgModel.StatusDisabled
-	f.reconcile(t, treechange.Change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
 	assertCalls(t, f, "remove sub-b traits.email")
 
 	// sub-b is active again: its existing profiles are indexed.
 	f.orgs[2].Status = orgModel.StatusActive
-	f.reconcile(t, treechange.Change{OrgID: "sub-b", SubOrgOnly: true})
+	f.reconcile(t, change{OrgID: "sub-b", SubOrgOnly: true})
 	assertCalls(t, f, "index sub-b traits.email deterministic")
+}
+
+func TestEachServiceChangeAsksForTheRightWork(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.rules["primary"] = []model.UnificationRule{exactEmail(), exactPhone()}
+	payload := func() Payload {
+		t.Helper()
+		if f.job == nil {
+			t.Fatal("no job is recorded")
+		}
+		p := payloadOf(*f.job)
+		f.job = nil
+		return p
+	}
+
+	onSubOrgStatusChange("sub-a")
+	if got := payload(); got.Tree != 0 || !reflect.DeepEqual(got.Orgs, map[string]int{"sub-a": 1}) {
+		t.Errorf("status change: got %+v", got)
+	}
+	for name, report := range map[string]func(){
+		"access": func() { onOrgAccessChange("primary") },
+		"schema": func() { onSchemaChange("primary") },
+		"policy of an attribute": func() {
+			onPolicyChange("primary", "SCHEMA_ATTRIBUTE", "attr-1")
+		},
+		"rule change that keeps the shape": func() {
+			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactEmail().RuleID,
+				PropertyName: email})
+		},
+	} {
+		report()
+		if got := payload(); got.Tree != 1 || len(got.Orgs) != 0 || len(got.Rebuild) != 0 {
+			t.Errorf("%s: got %+v, want the whole tree", name, got)
+		}
+	}
+	for name, report := range map[string]func(){
+		"policy of a rule": func() { onPolicyChange("primary", model.SharingResourceType, exactPhone().RuleID) },
+		"shape change": func() {
+			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: exactPhone().RuleID,
+				PropertyName: phone, KeyShapeChanged: true})
+		},
+		"rule delete": func() {
+			onSharedRuleChange(urService.SharedRuleChange{OrgID: "primary", RuleID: "gone", PropertyName: phone,
+				Deleted: true})
+		},
+	} {
+		report()
+		if got := payload(); got.Tree != 1 || !reflect.DeepEqual(got.Rebuild, map[string]int{phone: 1}) {
+			t.Errorf("%s: got %+v, want the whole tree and a rebuild of %s", name, got, phone)
+		}
+	}
 }
 
 func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {
 	f := newFakeTree(t)
 	f.addSubOrg("sub-a")
 	runJob = func(string, func(context.Context)) bool { return false }
-	Request(treechange.Change{OrgID: "sub-a"})
+	submit(change{OrgID: "sub-a"})
 	if f.job == nil || f.job.JobKey != "primary" {
 		t.Fatalf("the job after the request: %+v", f.job)
 	}
@@ -502,9 +554,9 @@ func TestARuleChangeDuringARunRebuildsInEveryOrganization(t *testing.T) {
 	// The phone rule changes while the run of an email change is past sub-a.
 	f.onSave = func() {
 		f.onSave = nil
-		Request(treechange.Change{OrgID: "primary", RuleID: exactPhone().RuleID})
+		submit(change{OrgID: "primary", RuleID: exactPhone().RuleID})
 	}
-	f.reconcile(t, treechange.Change{OrgID: "primary", RuleID: exactEmail().RuleID})
+	f.reconcile(t, change{OrgID: "primary", RuleID: exactEmail().RuleID})
 
 	// The first run rebuilds email in both, and phone in sub-b, which it reached after the change.
 	// The run again for the change rebuilds phone in both, and not email.
@@ -520,7 +572,7 @@ func TestARequestIsRecordedOnlyWhenTheJobTableExists(t *testing.T) {
 	f := newFakeTree(t)
 	f.addSubOrg("sub-a")
 	f.available = false
-	Request(treechange.Change{OrgID: "sub-a"})
+	submit(change{OrgID: "sub-a"})
 	if f.job != nil {
 		t.Fatalf("a job is recorded without the table: %+v", f.job)
 	}
@@ -535,7 +587,7 @@ func TestARequestThatCannotBeRecordedIsTriedAgainABoundedNumberOfTimes(t *testin
 		delays = append(delays, d)
 		fn()
 	}
-	Request(treechange.Change{OrgID: "sub-a"})
+	submit(change{OrgID: "sub-a"})
 	want := []time.Duration{retryDelay, 2 * retryDelay, 4 * retryDelay}
 	if !reflect.DeepEqual(delays, want) {
 		t.Fatalf("retry delays: got %v, want %v", delays, want)
@@ -548,7 +600,7 @@ func TestARequestThatCannotBeRecordedIsTriedAgainABoundedNumberOfTimes(t *testin
 		f.enqueueErr = nil
 		fn()
 	}
-	Request(treechange.Change{OrgID: "sub-a"})
+	submit(change{OrgID: "sub-a"})
 	if attempts != 1 || f.job == nil || f.job.JobKey != "primary" {
 		t.Fatalf("after %d retries, the job is %+v", attempts, f.job)
 	}

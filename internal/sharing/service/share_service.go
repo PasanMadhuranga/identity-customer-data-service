@@ -26,18 +26,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	"github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/sharing/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
-	urModel "github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 )
 
 // GetSharedResources returns the resources of the type that the ancestors of the organization
@@ -423,12 +422,22 @@ func badRequest(msg errors2.ErrorMessage, description string) error {
 	}, http.StatusBadRequest)
 }
 
-// policyChanged reports a change of a sharing policy to the tree of the organization. A policy of a
-// unification rule changes where the rule runs, so its keys are rebuilt where it still runs.
-func policyChanged(orgID, resourceType, resourceID string) {
-	if resourceType == urModel.SharingResourceType {
-		treechange.RuleChanged(orgID, resourceID, "")
+// policyChangeFunc is called after a sharing policy is created, updated, or deleted. It is set at
+// startup via RegisterPolicyChangeFunc to avoid import cycles.
+var policyChangeFunc atomic.Pointer[func(ownerOrgID, resourceType, resourceID string)]
+
+// RegisterPolicyChangeFunc sets the callback for a change of the sharing policies of a resource. A nil
+// function removes it.
+func RegisterPolicyChangeFunc(fn func(ownerOrgID, resourceType, resourceID string)) {
+	if fn == nil {
+		policyChangeFunc.Store(nil)
 		return
 	}
-	treechange.Changed(orgID)
+	policyChangeFunc.Store(&fn)
+}
+
+func policyChanged(ownerOrgID, resourceType, resourceID string) {
+	if fn := policyChangeFunc.Load(); fn != nil {
+		(*fn)(ownerOrgID, resourceType, resourceID)
+	}
 }

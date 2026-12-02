@@ -24,20 +24,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 )
 
-func TestSchemaChangesReportATreeChange(t *testing.T) {
+func TestSchemaChangesAreReported(t *testing.T) {
 	env := newSchemaEnv(t)
 	var mu sync.Mutex
 	var changed []string
-	treechange.SetListener(func(c treechange.Change) {
+	RegisterSchemaChangeFunc(func(orgID string) {
 		mu.Lock()
 		defer mu.Unlock()
-		changed = append(changed, c.OrgID)
+		changed = append(changed, orgID)
 	})
-	t.Cleanup(func() { treechange.SetListener(nil) })
+	t.Cleanup(func() { RegisterSchemaChangeFunc(nil) })
 	take := func() []string {
 		mu.Lock()
 		defer mu.Unlock()

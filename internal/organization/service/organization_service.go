@@ -26,12 +26,12 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adminConfigStore "github.com/wso2/identity-customer-data-service/internal/admin_config/store"
 	"github.com/wso2/identity-customer-data-service/internal/organization/model"
 	"github.com/wso2/identity-customer-data-service/internal/organization/store"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
@@ -264,7 +264,7 @@ func syncTree(ctx context.Context, primaryHandle string) (*syncResult, error) {
 			result.Added = append(result.Added, org.OrgHandle)
 		}
 		if wasKnown && previous.Status != org.Status {
-			treechange.SubOrgStatusChanged(org.OrgID)
+			subOrgStatusChanged(org.OrgID)
 		}
 	}
 	for _, o := range existing {
@@ -414,7 +414,7 @@ func HandleSyncEvent(ctx context.Context, pathHandle string, event model.SyncEve
 			return err
 		}
 		if previous != nil && previous.Status != org.Status {
-			treechange.SubOrgStatusChanged(org.OrgID)
+			subOrgStatusChanged(org.OrgID)
 		}
 		return nil
 
@@ -552,4 +552,24 @@ func GetAncestors(ctx context.Context, org model.Organization) ([]model.Ancestor
 // every status.
 func GetTreeOrganizations(ctx context.Context, primaryID string) ([]model.Organization, error) {
 	return store.GetOrganizationsByPrimaryOrg(ctx, primaryID)
+}
+
+// subOrgStatusChangeFunc is called after the status of a sub organization changes. It is set at
+// startup via RegisterSubOrgStatusChangeFunc to avoid import cycles.
+var subOrgStatusChangeFunc atomic.Pointer[func(orgID string)]
+
+// RegisterSubOrgStatusChangeFunc sets the callback for a change of the status of a sub organization, as when it is
+// disabled or enabled. A nil function removes it.
+func RegisterSubOrgStatusChangeFunc(fn func(orgID string)) {
+	if fn == nil {
+		subOrgStatusChangeFunc.Store(nil)
+		return
+	}
+	subOrgStatusChangeFunc.Store(&fn)
+}
+
+func subOrgStatusChanged(orgID string) {
+	if fn := subOrgStatusChangeFunc.Load(); fn != nil {
+		(*fn)(orgID)
+	}
 }

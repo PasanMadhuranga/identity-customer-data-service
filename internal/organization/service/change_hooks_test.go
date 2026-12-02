@@ -25,7 +25,6 @@ import (
 	"testing"
 
 	"github.com/wso2/identity-customer-data-service/internal/organization/model"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 )
 
@@ -35,15 +34,12 @@ func TestOnlyAStatusChangeOfASubOrganizationIsReported(t *testing.T) {
 
 	var mu sync.Mutex
 	var changed []string
-	treechange.SetListener(func(c treechange.Change) {
+	RegisterSubOrgStatusChangeFunc(func(orgID string) {
 		mu.Lock()
 		defer mu.Unlock()
-		if !c.SubOrgOnly {
-			t.Errorf("a change of the whole tree of %s is reported", c.OrgID)
-		}
-		changed = append(changed, c.OrgID)
+		changed = append(changed, orgID)
 	})
-	t.Cleanup(func() { treechange.SetListener(nil) })
+	t.Cleanup(func() { RegisterSubOrgStatusChangeFunc(nil) })
 	take := func() []string {
 		mu.Lock()
 		defer mu.Unlock()

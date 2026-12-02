@@ -25,12 +25,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	appProvider "github.com/wso2/identity-customer-data-service/internal/application/provider"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/identitysource"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
@@ -1488,11 +1488,25 @@ func attributeKey(attr model.ProfileSchemaAttribute) string {
 	return attr.ApplicationIdentifier + "\x00" + attr.AttributeName
 }
 
+// schemaChangeFunc is called after the schema of an organization changes. It is set at startup via
+// RegisterSchemaChangeFunc to avoid import cycles.
+var schemaChangeFunc atomic.Pointer[func(orgID string)]
+
+// RegisterSchemaChangeFunc sets the callback for a change of the schema of an organization. A nil function removes it.
+func RegisterSchemaChangeFunc(fn func(orgID string)) {
+	if fn == nil {
+		schemaChangeFunc.Store(nil)
+		return
+	}
+	schemaChangeFunc.Store(&fn)
+}
+
 // changedOnSuccess reports a change of the schema of the organization when the change succeeded.
-// The organizations of the tree inherit and share its attributes, so the rules that run in them
-// can change.
 func changedOnSuccess(orgID string, err *error) {
-	if *err == nil {
-		treechange.Changed(orgID)
+	if *err != nil {
+		return
+	}
+	if fn := schemaChangeFunc.Load(); fn != nil {
+		(*fn)(orgID)
 	}
 }

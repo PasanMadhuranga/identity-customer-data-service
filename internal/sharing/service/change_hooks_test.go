@@ -23,21 +23,27 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	"github.com/wso2/identity-customer-data-service/internal/sharing/model"
 )
 
-// recordChanges records the organizations that the tree changes name.
+// recordChanges records the changes that the hooks of the service report.
 func recordChanges(t *testing.T) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var changed []string
-	treechange.SetListener(func(c treechange.Change) {
+	record := func(change string) {
 		mu.Lock()
 		defer mu.Unlock()
-		changed = append(changed, c.OrgID)
+		changed = append(changed, change)
+	}
+	RegisterOrgAccessChangeFunc(func(primaryOrgID string) { record("access " + primaryOrgID) })
+	RegisterPolicyChangeFunc(func(ownerOrgID, resourceType, resourceID string) {
+		record("policy " + ownerOrgID + " " + resourceType + " " + resourceID)
 	})
-	t.Cleanup(func() { treechange.SetListener(nil) })
+	t.Cleanup(func() {
+		RegisterOrgAccessChangeFunc(nil)
+		RegisterPolicyChangeFunc(nil)
+	})
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -47,13 +53,13 @@ func recordChanges(t *testing.T) func() []string {
 	}
 }
 
-func TestPolicyAndOrganizationAccessChangesReportATreeChange(t *testing.T) {
+func TestPolicyAndOrganizationAccessChangesAreReported(t *testing.T) {
 	tree := testTree()
 	ctx := setUpStoredTree(t, tree)
 	primary := orgOf(t, tree, "R")
 	markSynced(t, ctx, primary)
 	changes := recordChanges(t)
-	want := []string{"R"}
+	want := []string{"access R"}
 
 	access, err := CreateOrgAccess(ctx, primary, allChildOrgs)
 	if err != nil {
@@ -80,8 +86,9 @@ func TestPolicyAndOrganizationAccessChangesReportATreeChange(t *testing.T) {
 	if err := DeletePolicy(ctx, "UNIFICATION_RULE", "rule-1", policy.ID, primary); err != nil {
 		t.Fatalf("delete policy: %v", err)
 	}
-	if got := changes(); !reflect.DeepEqual(got, []string{"R", "R", "R"}) {
-		t.Errorf("policy changes: got %v, want three changes of R", got)
+	policyChange := "policy R UNIFICATION_RULE rule-1"
+	if got := changes(); !reflect.DeepEqual(got, []string{policyChange, policyChange, policyChange}) {
+		t.Errorf("policy changes: got %v, want three changes of the rule-1 policy", got)
 	}
 
 	// A request that fails changes nothing.

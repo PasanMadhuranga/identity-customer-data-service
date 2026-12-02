@@ -18,33 +18,30 @@
 package service
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	shareStore "github.com/wso2/identity-customer-data-service/internal/sharing/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
 )
 
-func recordTreeChanges(t *testing.T) func() []string {
+func recordSharedRuleChanges(t *testing.T) func() []string {
 	t.Helper()
 	var mu sync.Mutex
 	var changed []string
-	treechange.SetListener(func(c treechange.Change) {
+	RegisterSharedRuleChangeFunc(func(c SharedRuleChange) {
 		mu.Lock()
 		defer mu.Unlock()
-		if c.RuleID == "" {
-			changed = append(changed, c.OrgID)
-			return
-		}
-		changed = append(changed, c.OrgID+" rule "+c.RuleID+" "+c.Property)
+		changed = append(changed, fmt.Sprintf("%s %s %s shape=%t deleted=%t", c.OrgID, c.RuleID, c.PropertyName,
+			c.KeyShapeChanged, c.Deleted))
 	})
-	t.Cleanup(func() { treechange.SetListener(nil) })
+	t.Cleanup(func() { RegisterSharedRuleChangeFunc(nil) })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -54,12 +51,12 @@ func recordTreeChanges(t *testing.T) func() []string {
 	}
 }
 
-func TestOnlyAChangeOfASharedRuleReportsATreeChange(t *testing.T) {
+func TestOnlyAChangeOfASharedRuleIsReported(t *testing.T) {
 	env := newRulesEnv(t)
 	svc := &UnificationRuleService{}
 	env.mustAdd(t, env.newRule("city", "traits.city", 1))
 	env.mustAdd(t, env.newRule("phone", "traits.phone", 2))
-	changes := recordTreeChanges(t)
+	changes := recordSharedRuleChanges(t)
 
 	patch := env.newRule("city", "traits.city", 1)
 	patch.IsActive = false
@@ -74,14 +71,13 @@ func TestOnlyAChangeOfASharedRuleReportsATreeChange(t *testing.T) {
 	}))
 	patch.IsActive = true
 	require.NoError(t, svc.PatchUnificationRule(env.ctx, "rule-city", env.orgID, patch))
-	assert.Equal(t, []string{env.orgID}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=false"}, changes())
 
-	// A change of the method changes the shape of the keys, so the change names the rule.
+	// A change of the method changes the shape of the keys.
 	patch.UnificationMethod = constants.UnificationMethodFuzzy
 	require.NoError(t, svc.PatchUnificationRule(env.ctx, "rule-city", env.orgID, patch))
-	assert.Equal(t, []string{env.orgID + " rule rule-city "}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=true deleted=false"}, changes())
 
-	// After its delete the rule can no longer be read, so the change names its attribute too.
 	require.NoError(t, svc.DeleteUnificationRule(env.ctx, "rule-city", env.orgID))
-	assert.Equal(t, []string{env.orgID + " rule rule-city traits.city"}, changes())
+	assert.Equal(t, []string{env.orgID + " rule-city traits.city shape=false deleted=true"}, changes())
 }

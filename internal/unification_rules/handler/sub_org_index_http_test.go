@@ -31,7 +31,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
@@ -94,7 +93,7 @@ func TestTheIndexOfASubOrganizationFollowsItsSharedRules(t *testing.T) {
 	reindex.Start()
 	jobs.Start()
 	t.Cleanup(func() {
-		treechange.SetListener(nil)
+		reindex.Stop()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = jobs.Stop(ctx)

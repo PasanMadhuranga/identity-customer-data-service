@@ -22,10 +22,10 @@
 // A shared rule runs in each sub organization that it reaches, and the blocking index is per
 // organization. What runs in a sub organization depends on the sharing policies of rules and schema
 // attributes, the organization access, the schema of the primary organization, and the status of
-// the sub organization, so many changes can change it. Each of them reports the change through
-// package treechange, and the tree is reconciled by a background job (package jobs): one job per
-// tree, keyed by the primary organization, so the changes reported while it waits or runs merge
-// into it. A change of the status of a sub organization reconciles only that sub organization;
+// the sub organization, so many changes can change it. The service of each reports its changes
+// through a hook that Start registers, and the tree is reconciled by a background job (package
+// jobs): one job per tree, keyed by the primary organization, so the changes reported while it
+// waits or runs merge into it. A change of the status of a sub organization reconciles only that sub organization;
 // every other change reconciles the whole tree.
 //
 // The reconcile walks the sub organizations in the order of their IDs, and stores the next one as
@@ -52,7 +52,8 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/identity_resolution/worker"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
-	"github.com/wso2/identity-customer-data-service/internal/organization/treechange"
+	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
+	sharingService "github.com/wso2/identity-customer-data-service/internal/sharing/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
@@ -94,65 +95,125 @@ var (
 	removeIndex   = worker.DeleteAttributeIndex
 )
 
-// Start registers the job type and makes the reconcile listen for tree changes. It listens only
-// when organization management is enabled, because otherwise no rule runs in a sub organization.
-// The server calls it before it starts the job runner.
+// change is a change that can change the rules that run in the sub organizations of a tree.
+type change struct {
+	// OrgID names the primary organization or any organization of its tree.
+	OrgID string
+	// RuleID names a unification rule of OrgID whose keys must be rebuilt where it runs. Its
+	// attribute is read from OrgID when Property is empty.
+	RuleID string
+	// Property names the attribute of the rule, when the rule can no longer be read.
+	Property string
+	// SubOrgOnly says that only the sub organization OrgID changed, and not the rest of its tree.
+	SubOrgOnly bool
+}
+
+// Start registers the job type, and the hooks of the services whose changes can change the rules
+// that run in a sub organization. It registers the hooks only when organization management is
+// enabled, because otherwise no rule runs in a sub organization. The server calls it before it
+// starts the job runner.
 func Start() {
 	jobs.Register(JobType, handler{})
 	if !config.OrganizationManagementEnabled() {
 		return
 	}
-	treechange.SetListener(Request)
+	orgService.RegisterSubOrgStatusChangeFunc(onSubOrgStatusChange)
+	sharingService.RegisterOrgAccessChangeFunc(onOrgAccessChange)
+	sharingService.RegisterPolicyChangeFunc(onPolicyChange)
+	schemaService.RegisterSchemaChangeFunc(onSchemaChange)
+	urService.RegisterSharedRuleChangeFunc(onSharedRuleChange)
 }
 
-// Request records the reconcile of the tree of the changed organization. The service calls it after
+// A status change of a sub organization changes only what runs in it.
+func onSubOrgStatusChange(orgID string) {
+	submit(change{OrgID: orgID, SubOrgOnly: true})
+}
+
+func onOrgAccessChange(primaryOrgID string) {
+	submit(change{OrgID: primaryOrgID})
+}
+
+// A policy of a rule changes where the rule runs, so its keys are rebuilt where it still runs. A
+// policy of a schema attribute changes where rules on the attribute can run.
+func onPolicyChange(ownerOrgID, resourceType, resourceID string) {
+	if resourceType == model.SharingResourceType {
+		submit(change{OrgID: ownerOrgID, RuleID: resourceID})
+		return
+	}
+	submit(change{OrgID: ownerOrgID})
+}
+
+func onSchemaChange(orgID string) {
+	submit(change{OrgID: orgID})
+}
+
+// A shared rule whose key shape changed, or that was deleted, is rebuilt where it runs. A rule that
+// is deleted and created again before the job runs can have another shape.
+func onSharedRuleChange(c urService.SharedRuleChange) {
+	if c.KeyShapeChanged || c.Deleted {
+		submit(change{OrgID: c.OrgID, RuleID: c.RuleID, Property: c.PropertyName})
+		return
+	}
+	submit(change{OrgID: c.OrgID})
+}
+
+// Stop removes the hooks that Start registered.
+func Stop() {
+	orgService.RegisterSubOrgStatusChangeFunc(nil)
+	sharingService.RegisterOrgAccessChangeFunc(nil)
+	sharingService.RegisterPolicyChangeFunc(nil)
+	schemaService.RegisterSchemaChangeFunc(nil)
+	urService.RegisterSharedRuleChangeFunc(nil)
+}
+
+// submit records the reconcile of the tree of the changed organization. The service calls it after
 // its write is stored, and it returns after the job is recorded, so a server that stops after the
 // request lost no change. It runs outside the transaction of the change. When the job cannot be
 // recorded, it is tried again in the background.
-func Request(change treechange.Change) {
+func submit(c change) {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
-	if err := record(ctx, change); err != nil {
-		retryLater(change, 0, err)
+	if err := record(ctx, c); err != nil {
+		retryLater(c, 0, err)
 	}
 }
 
 // retryLater tries again to record the job after a delay that doubles with each attempt, a limited
 // number of times.
-func retryLater(change treechange.Change, attempt int, err error) {
+func retryLater(c change, attempt int, err error) {
 	if attempt >= maxRetries {
 		log.GetLogger().Error(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
-			"'%s'. The tree is not reconciled until its next change.", change.OrgID), log.Error(err))
+			"'%s'. The tree is not reconciled until its next change.", c.OrgID), log.Error(err))
 		return
 	}
 	log.GetLogger().Warn(fmt.Sprintf("Reindexer: failed to record the reconcile of the tree of organization "+
-		"'%s'. Trying again later.", change.OrgID), log.Error(err))
+		"'%s'. Trying again later.", c.OrgID), log.Error(err))
 	afterDelay(retryDelay*time.Duration(1<<attempt), func() {
 		runJob(requestJobName, func(ctx context.Context) {
-			if err := record(ctx, change); err != nil && ctx.Err() == nil {
-				retryLater(change, attempt+1, err)
+			if err := record(ctx, c); err != nil && ctx.Err() == nil {
+				retryLater(c, attempt+1, err)
 			}
 		})
 	})
 }
 
-func record(ctx context.Context, change treechange.Change) error {
+func record(ctx context.Context, c change) error {
 	if !jobsAvailable(ctx) {
 		return nil
 	}
-	org, err := orgByID(ctx, change.OrgID)
+	org, err := orgByID(ctx, c.OrgID)
 	if err != nil || org == nil {
 		return err
 	}
-	property := change.Property
-	if property == "" && change.RuleID != "" {
+	property := c.Property
+	if property == "" && c.RuleID != "" {
 		// A rule that cannot be read is gone, and the reconcile removes its keys without being told.
-		if rule, err := ruleOf(ctx, change.RuleID, change.OrgID); err == nil && rule != nil {
+		if rule, err := ruleOf(ctx, c.RuleID, c.OrgID); err == nil && rule != nil {
 			property = rule.PropertyName
 		}
 	}
 	if _, err := enqueue(ctx, JobType, org.PrimaryOrgID, org.PrimaryOrgID, org.PrimaryOrgID,
-		func(existing *jobs.Job) string { return mergePayload(existing, change, property) }); err != nil {
+		func(existing *jobs.Job) string { return mergePayload(existing, c, property) }); err != nil {
 		return err
 	}
 	wake()
@@ -198,16 +259,16 @@ func encode(v any) string {
 
 // mergePayload adds the change, and property to rebuild, to the payload of the job that a request
 // merges into, with the generation that the request gives the job.
-func mergePayload(existing *jobs.Job, change treechange.Change, property string) string {
+func mergePayload(existing *jobs.Job, c change, property string) string {
 	p, generation := Payload{}, 1
 	if existing != nil {
 		p, generation = payloadOf(*existing), existing.Generation+1
 	}
-	if change.SubOrgOnly {
+	if c.SubOrgOnly {
 		if p.Orgs == nil {
 			p.Orgs = map[string]int{}
 		}
-		p.Orgs[change.OrgID] = generation
+		p.Orgs[c.OrgID] = generation
 	} else {
 		p.Tree = generation
 	}

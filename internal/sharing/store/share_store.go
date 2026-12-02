@@ -222,6 +222,44 @@ func DeletePoliciesOfResource(ctx context.Context, resourceType, resourceID stri
 	})
 }
 
+// resourceIDsPerQuery is the most resource IDs that one statement lists. It stays under the 1000
+// items of an Oracle IN list and the 2100 parameters of a SQL Server statement.
+const resourceIDsPerQuery = 500
+
+// DeletePoliciesOfResources deletes all policies of the resources of the type in one transaction.
+func DeletePoliciesOfResources(ctx context.Context, resourceType string, resourceIDs []string) error {
+	var policyIDs []string
+	for start := 0; start < len(resourceIDs); start += resourceIDsPerQuery {
+		batch := resourceIDs[start:min(start+resourceIDsPerQuery, len(resourceIDs))]
+		placeholders := make([]string, len(batch))
+		args := make([]interface{}, 0, len(batch)+1)
+		args = append(args, resourceType)
+		for i, id := range batch {
+			placeholders[i] = fmt.Sprintf("$%d", i+2)
+			args = append(args, id)
+		}
+		results, err := query(ctx, scripts.GetSharePolicyIDsByResources.Format(strings.Join(placeholders, ", ")),
+			args...)
+		if err != nil {
+			return err
+		}
+		for _, row := range results {
+			policyIDs = append(policyIDs, rows.String(row, "policy_id"))
+		}
+	}
+	if len(policyIDs) == 0 {
+		return nil
+	}
+	return inTx(ctx, "delete the share policies of resources", func(tx *dbmodel.Tx) error {
+		for _, policyID := range policyIDs {
+			if err := deletePolicy(ctx, tx, policyID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func deletePolicy(ctx context.Context, tx *dbmodel.Tx, policyID string) error {
 	for _, q := range []dbmodel.DBQuery{scripts.DeleteSharePolicyTargets, scripts.DeleteSharePolicy} {
 		if _, err := tx.ExecContext(ctx, q, policyID); err != nil {

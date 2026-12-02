@@ -57,6 +57,11 @@ var DeleteSharePolicy = newQuery("CDS-SHR-09",
 var GetSharePolicyIDsByResource = newQuery("CDS-SHR-10",
 	`SELECT policy_id FROM resource_sharing_policy WHERE resource_type = $1 AND resource_id = $2`)
 
+// GetSharePolicyIDsByResources returns the IDs of every sharing policy of the resources of the
+// type $1. The %s is the IN list of resource IDs.
+var GetSharePolicyIDsByResources = newQuery("CDS-SHR-14",
+	`SELECT policy_id FROM resource_sharing_policy WHERE resource_type = $1 AND resource_id IN (%s)`)
+
 // GetSharePoliciesByOwners returns the policies of the resource type $1 that the organizations
 // own, with their targets. The %s is the IN list of owner organization IDs.
 var GetSharePoliciesByOwners = newQuery("CDS-SHR-13",

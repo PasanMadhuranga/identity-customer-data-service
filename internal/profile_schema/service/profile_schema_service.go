@@ -45,6 +45,8 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
+	urModel "github.com/wso2/identity-customer-data-service/internal/unification_rules/model"
+	urStore "github.com/wso2/identity-customer-data-service/internal/unification_rules/store"
 )
 
 // ProfileSchemaServiceInterface defines the operations on the profile schema and its sharing policies.
@@ -708,13 +710,17 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributeByID(
 		}
 	}
 
-	if err := deleteAndPurge(ctx, orgID, []model.ProfileSchemaAttribute{attribute}, func(txCtx context.Context) error {
+	deleted := []model.ProfileSchemaAttribute{attribute}
+	shared, err := sharedResourcesOf(ctx, orgID, deleted)
+	if err != nil {
+		return err
+	}
+	if err := deleteAndPurge(ctx, orgID, deleted, func(txCtx context.Context) error {
 		return psstr.DeleteProfileSchemaAttributeByID(txCtx, orgID, attributeID)
 	}); err != nil {
 		return err
 	}
-	// Deleting the attribute deletes its sharing policies.
-	return sharingService.DeletePoliciesOfResource(ctx, model.SharingResourceType, attributeID)
+	return shared.deletePolicies(ctx)
 }
 
 // DeleteProfileSchemaAttributesByScope deletes the organization's schema attributes in the scope. Sub
@@ -732,9 +738,16 @@ func (s *ProfileSchemaService) DeleteProfileSchemaAttributesByScope(
 	if err != nil {
 		return err
 	}
-	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+	shared, err := sharedResourcesOf(ctx, orgID, attrs)
+	if err != nil {
+		return err
+	}
+	if err := deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
 		return psstr.DeleteProfileSchemaAttributes(txCtx, orgID, scope)
-	})
+	}); err != nil {
+		return err
+	}
+	return shared.deletePolicies(ctx)
 }
 
 // GetProfileSchema retrieves the complete profile schema for the given organization ID.
@@ -820,9 +833,64 @@ func (s *ProfileSchemaService) DeleteProfileSchema(ctx context.Context, orgID st
 	if err != nil {
 		return err
 	}
-	return deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
+	// The delete keeps the identity attributes, which the identity server owns.
+	deleted := make([]model.ProfileSchemaAttribute, 0, len(attrs))
+	for _, attr := range attrs {
+		if scope, _, _ := strings.Cut(attr.AttributeName, "."); scope != constants.IdentityAttributes {
+			deleted = append(deleted, attr)
+		}
+	}
+	shared, err := sharedResourcesOf(ctx, orgID, deleted)
+	if err != nil {
+		return err
+	}
+	if err := deleteAndPurge(ctx, orgID, attrs, func(txCtx context.Context) error {
 		return psstr.DeleteProfileSchema(txCtx, orgID)
-	})
+	}); err != nil {
+		return err
+	}
+	return shared.deletePolicies(ctx)
+}
+
+// sharedResources are the resources whose sharing policies go when schema attributes are deleted: the
+// attributes, and the unification rules on them, which the database deletes with the attributes.
+type sharedResources struct {
+	attributeIDs []string
+	ruleIDs      []string
+}
+
+// sharedResourcesOf returns the attributes and the unification rules of the organization on them. It reads the
+// rules before the attributes are deleted, since the rules go with them. It returns nothing when organization
+// management is disabled, because then no resource has a policy.
+func sharedResourcesOf(ctx context.Context, orgID string,
+	attrs []model.ProfileSchemaAttribute) (sharedResources, error) {
+	var resources sharedResources
+	if !config.OrganizationManagementEnabled() || len(attrs) == 0 {
+		return resources, nil
+	}
+	deleted := make(map[string]bool, len(attrs))
+	for _, attr := range attrs {
+		deleted[attr.AttributeID] = true
+		resources.attributeIDs = append(resources.attributeIDs, attr.AttributeID)
+	}
+	rules, err := urStore.GetUnificationRules(ctx, orgID)
+	if err != nil {
+		return resources, err
+	}
+	for _, rule := range rules {
+		if deleted[rule.PropertyID] {
+			resources.ruleIDs = append(resources.ruleIDs, rule.RuleID)
+		}
+	}
+	return resources, nil
+}
+
+// deletePolicies deletes the sharing policies of the resources.
+func (r sharedResources) deletePolicies(ctx context.Context) error {
+	if err := sharingService.DeletePoliciesOfResources(ctx, model.SharingResourceType, r.attributeIDs); err != nil {
+		return err
+	}
+	return sharingService.DeletePoliciesOfResources(ctx, urModel.SharingResourceType, r.ruleIDs)
 }
 
 // deleteAndPurge deletes schema attributes and records the purge of their values in one transaction, so that no

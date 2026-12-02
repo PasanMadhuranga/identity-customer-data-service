@@ -235,6 +235,15 @@ func DeletePoliciesOfResource(ctx context.Context, resourceType, resourceID stri
 	return store.DeletePoliciesOfResource(ctx, resourceType, resourceID)
 }
 
+// DeletePoliciesOfResources deletes all policies of the resources of the type. It does nothing when
+// organization management is disabled.
+func DeletePoliciesOfResources(ctx context.Context, resourceType string, resourceIDs []string) error {
+	if !config.OrganizationManagementEnabled() || len(resourceIDs) == 0 {
+		return nil
+	}
+	return store.DeletePoliciesOfResources(ctx, resourceType, resourceIDs)
+}
+
 // policyOf returns the policy with the ID when it belongs to the resource and the initiating
 // organization.
 func policyOf(ctx context.Context, resourceType, resourceID, policyID string,

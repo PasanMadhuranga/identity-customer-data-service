@@ -52,4 +52,8 @@ func TestDeletePoliciesOfResourceReadsNoTableWhenOrganizationManagementIsDisable
 	if err := DeletePoliciesOfResource(context.Background(), "TEST_RESOURCE", "attr-1"); err != nil {
 		t.Errorf("want no error, got %v", err)
 	}
+	if err := DeletePoliciesOfResources(context.Background(), "TEST_RESOURCE",
+		[]string{"attr-1", "attr-2"}); err != nil {
+		t.Errorf("want no error, got %v", err)
+	}
 }

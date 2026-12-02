@@ -962,6 +962,8 @@ func deleteAndPurge(ctx context.Context, orgID string, attrs []model.ProfileSche
 	// The store dropped the cached schema before the transaction committed, and a read in between can have
 	// cached the attributes again.
 	psstr.InvalidateProfileSchemaCacheOf(ctx, orgID)
+	// The database deletes the unification rules on the deleted attributes, so the cached rules are stale.
+	urStore.InvalidateRulesCache(ctx)
 	if err != nil {
 		return err
 	}

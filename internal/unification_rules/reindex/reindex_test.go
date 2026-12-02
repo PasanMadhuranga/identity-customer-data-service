@@ -118,22 +118,25 @@ func TestDiff(t *testing.T) {
 	}
 }
 
-func TestThePayloadKeepsTheAttributesToRebuildUntilARunCoversThem(t *testing.T) {
-	first := jobs.Job{Payload: mergePayload(nil, email), Generation: 1}
-	if got := payloadOf(first).Rebuild; !reflect.DeepEqual(got, map[string]int{email: 1}) {
-		t.Fatalf("first request: got %v", got)
+func TestThePayloadKeepsWhatIsAskedUntilARunCoversIt(t *testing.T) {
+	tree := treechange.Change{OrgID: "primary"}
+	first := jobs.Job{Payload: mergePayload(nil, tree, email), Generation: 1}
+	if got := payloadOf(first); got.Tree != 1 || !reflect.DeepEqual(got.Rebuild, map[string]int{email: 1}) {
+		t.Fatalf("first request: got %+v", got)
 	}
-	// A plain change merges in and keeps what is to rebuild.
-	second := jobs.Job{Payload: mergePayload(&first, ""), Generation: 2}
+	// A status change of a sub organization merges in and keeps what is asked.
+	second := jobs.Job{Payload: mergePayload(&first, treechange.Change{OrgID: "sub-a", SubOrgOnly: true}, ""),
+		Generation: 2}
 	// A rule change during a run that started at generation 2.
-	third := jobs.Job{Payload: mergePayload(&second, phone), Generation: 3}
-	if got := payloadOf(third).Rebuild; !reflect.DeepEqual(got, map[string]int{email: 1, phone: 3}) {
-		t.Fatalf("merged requests: got %v", got)
+	third := jobs.Job{Payload: mergePayload(&second, tree, phone), Generation: 3}
+	want := Payload{Tree: 3, Orgs: map[string]int{"sub-a": 2}, Rebuild: map[string]int{email: 1, phone: 3}}
+	if got := payloadOf(third); !reflect.DeepEqual(got, want) {
+		t.Fatalf("merged requests: got %+v, want %+v", got, want)
 	}
-	// The run that started at generation 2 covered email, but not phone.
-	if got := payloadOf(jobs.Job{Payload: dropDone(third, 2)}).Rebuild; !reflect.DeepEqual(got,
-		map[string]int{phone: 3}) {
-		t.Fatalf("after the run: got %v", got)
+	// The run that started at generation 2 did sub-a and email, but not the later tree change.
+	want = Payload{Tree: 3, Rebuild: map[string]int{phone: 3}}
+	if got := payloadOf(jobs.Job{Payload: dropDone(third, 2)}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the run: got %+v, want %+v", got, want)
 	}
 }
 
@@ -455,6 +458,26 @@ func TestABackfillThatStopsIsDoneAgain(t *testing.T) {
 		t.Fatalf("the retry failed: %v", err)
 	}
 	assertCalls(t, f, "remove sub-b traits.email", "index sub-b traits.email deterministic")
+}
+
+func TestAStatusChangeReconcilesOnlyItsSubOrganization(t *testing.T) {
+	f := newFakeTree(t)
+	f.addSubOrg("sub-a")
+	f.addSubOrg("sub-b")
+	f.rules["sub-a"] = []model.UnificationRule{exactEmail()}
+	f.rules["sub-b"] = []model.UnificationRule{exactEmail()}
+	f.reconcile(t, treechange.Change{OrgID: "primary"})
+	assertCalls(t, f, "index sub-a traits.email deterministic", "index sub-b traits.email deterministic")
+
+	// Both sub organizations stop being active, but only sub-b reports it, so only sub-b is checked.
+	f.orgs[1].Status, f.orgs[2].Status = orgModel.StatusDisabled, orgModel.StatusDisabled
+	f.reconcile(t, treechange.Change{OrgID: "sub-b", SubOrgOnly: true})
+	assertCalls(t, f, "remove sub-b traits.email")
+
+	// sub-b is active again: its existing profiles are indexed.
+	f.orgs[2].Status = orgModel.StatusActive
+	f.reconcile(t, treechange.Change{OrgID: "sub-b", SubOrgOnly: true})
+	assertCalls(t, f, "index sub-b traits.email deterministic")
 }
 
 func TestARequestRecordsTheJobBeforeItReturns(t *testing.T) {

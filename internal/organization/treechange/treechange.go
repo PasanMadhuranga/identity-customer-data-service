@@ -20,12 +20,12 @@
 // organization tree may have changed.
 //
 // The rules that run in a sub organization depend on the sharing policies of rules and schema
-// attributes, the organization access, the schema of the primary organization, and the
-// organizations of the tree. The services that change these call Changed after the change is
-// stored. A change to a shared rule itself calls RuleChanged, because it can change the shape of
-// the keys of the rule while the rule keeps running. The reconcile of the blocking index listens.
-// This package imports nothing of the service, so every service can call it without an import
-// cycle.
+// attributes, the organization access, the schema of the primary organization, and the status of
+// the sub organization. The services that change these call Changed after the change is stored, or
+// SubOrgStatusChanged for the status. A change to a shared rule itself calls RuleChanged, because
+// it can change the shape of the keys of the rule while the rule keeps running. The reconcile of
+// the blocking index listens. This package imports nothing of the service, so every service can
+// call it without an import cycle.
 package treechange
 
 import "sync"
@@ -40,6 +40,8 @@ type Change struct {
 	// Property names the attribute of the rule. It is set when the rule can no longer be read,
 	// as after its delete.
 	Property string
+	// SubOrgOnly says that only the sub organization OrgID changed, and not the rest of its tree.
+	SubOrgOnly bool
 }
 
 var listener struct {
@@ -66,6 +68,13 @@ func Changed(orgID string) {
 // sharing policies. property can be empty when the rule can still be read.
 func RuleChanged(orgID, ruleID, property string) {
 	notify(Change{OrgID: orgID, RuleID: ruleID, Property: property})
+}
+
+// SubOrgStatusChanged reports that a sub organization became active or stopped being active. Only
+// that sub organization is reconciled. Other changes of an organization, as its create or delete,
+// change no index: a new organization has no profiles, and a deleted one is not read.
+func SubOrgStatusChanged(orgID string) {
+	notify(Change{OrgID: orgID, SubOrgOnly: true})
 }
 
 func notify(change Change) {

@@ -211,7 +211,6 @@ func runTreeSync(ctx context.Context, primary model.Ref) {
 		values[model.ConfigTreeSyncState] = model.TreeSyncSynced
 		values[model.ConfigTreeSyncedAt] = finished
 		values[model.ConfigTreeSyncError] = ""
-		treechange.Changed(primary.ID)
 	}
 	treeSyncMu.Lock()
 	defer treeSyncMu.Unlock()
@@ -263,6 +262,9 @@ func syncTree(ctx context.Context, primaryHandle string) (*syncResult, error) {
 		}
 		if !wasKnown || previous.Status == model.StatusDeleted {
 			result.Added = append(result.Added, org.OrgHandle)
+		}
+		if wasKnown && previous.Status != org.Status {
+			treechange.SubOrgStatusChanged(org.OrgID)
 		}
 	}
 	for _, o := range existing {
@@ -404,10 +406,16 @@ func HandleSyncEvent(ctx context.Context, pathHandle string, event model.SyncEve
 			PrimaryOrgID: primary.OrgID,
 			Status:       status,
 		}
+		previous, err := store.GetOrganizationByID(ctx, org.OrgID)
+		if err != nil {
+			return err
+		}
 		if err := store.UpsertOrganization(ctx, org); err != nil {
 			return err
 		}
-		treechange.Changed(primary.OrgID)
+		if previous != nil && previous.Status != org.Status {
+			treechange.SubOrgStatusChanged(org.OrgID)
+		}
 		return nil
 
 	case model.EventOrgDeleted:
@@ -420,10 +428,7 @@ func HandleSyncEvent(ctx context.Context, pathHandle string, event model.SyncEve
 				"organization of primary organization '%s'.", event.Event, event.OrgID, primaryHandle))
 			return nil
 		}
-		if err := store.UpdateOrganizationStatus(ctx, previous.OrgID, model.StatusDeleted); err != nil {
-			return err
-		}
-		treechange.Changed(primary.OrgID)
+		return store.UpdateOrganizationStatus(ctx, previous.OrgID, model.StatusDeleted)
 	}
 	return nil
 }

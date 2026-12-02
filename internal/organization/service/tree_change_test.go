@@ -19,6 +19,8 @@
 package service
 
 import (
+	"reflect"
+	"sort"
 	"sync"
 	"testing"
 
@@ -27,7 +29,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/idp"
 )
 
-func TestSyncAndEventsReportATreeChange(t *testing.T) {
+func TestOnlyAStatusChangeOfASubOrganizationIsReported(t *testing.T) {
 	fake := &fakeIDP{orgs: tree()}
 	ctx := setUp(t, fake)
 
@@ -36,6 +38,9 @@ func TestSyncAndEventsReportATreeChange(t *testing.T) {
 	treechange.SetListener(func(c treechange.Change) {
 		mu.Lock()
 		defer mu.Unlock()
+		if !c.SubOrgOnly {
+			t.Errorf("a change of the whole tree of %s is reported", c.OrgID)
+		}
 		changed = append(changed, c.OrgID)
 	})
 	t.Cleanup(func() { treechange.SetListener(nil) })
@@ -46,38 +51,56 @@ func TestSyncAndEventsReportATreeChange(t *testing.T) {
 		changed = nil
 		return got
 	}
-
-	if _, err := StartTreeSync(ctx, primaryRef); err != nil {
-		t.Fatal(err)
+	setStatus := func(orgID, status string) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		for i := range fake.orgs {
+			if fake.orgs[i].ID == orgID {
+				fake.orgs[i].Status = status
+			}
+		}
 	}
-	waitState(t, ctx, model.TreeSyncSynced)
-	waitIdle(t)
-	if got := take(); len(got) != 1 || got[0] != primaryID {
-		t.Fatalf("tree sync: got %v, want one change of %s", got, primaryID)
+	syncTree := func() {
+		t.Helper()
+		if _, err := StartTreeSync(ctx, primaryRef); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, ctx, model.TreeSyncSynced)
+		waitIdle(t)
+	}
+	event := func(name, orgID string) {
+		t.Helper()
+		if err := HandleSyncEvent(ctx, primaryHandle, model.SyncEvent{Event: name, OrgID: orgID}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
+	// A first sync and a new organization have no profiles to index.
+	syncTree()
 	fake.mu.Lock()
 	fake.orgs = append(fake.orgs, idp.Organization{ID: "teamb", Handle: "teamb", ParentID: "region1",
-		Status: model.StatusDisabled})
+		Status: model.StatusActive})
 	fake.mu.Unlock()
-	if err := HandleSyncEvent(ctx, primaryHandle, model.SyncEvent{Event: model.EventOrgUpdated,
-		OrgID: "teamb"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := HandleSyncEvent(ctx, primaryHandle, model.SyncEvent{Event: model.EventOrgDeleted,
-		OrgID: "teama"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := take(); len(got) != 2 || got[0] != primaryID || got[1] != primaryID {
-		t.Fatalf("events: got %v, want two changes of %s", got, primaryID)
+	event(model.EventOrgCreated, "teamb")
+	// An update that keeps the status, and a delete, change no index.
+	event(model.EventOrgUpdated, "teamb")
+	event(model.EventOrgDeleted, "teama")
+	if got := take(); len(got) != 0 {
+		t.Fatalf("got %v, want no change", got)
 	}
 
-	// An event of an organization outside the tree changes nothing.
-	if err := HandleSyncEvent(ctx, primaryHandle, model.SyncEvent{Event: model.EventOrgDeleted,
-		OrgID: "unknown"}); err != nil {
-		t.Fatal(err)
+	setStatus("teamb", model.StatusDisabled)
+	event(model.EventOrgUpdated, "teamb")
+	if got := take(); len(got) != 1 || got[0] != "teamb" {
+		t.Fatalf("status event: got %v, want a change of teamb", got)
 	}
-	if got := take(); len(got) != 0 {
-		t.Fatalf("ignored event: got %v, want no change", got)
+
+	// A sync reports each sub organization whose status changed, and a deleted one that is back.
+	setStatus("region2", model.StatusDisabled)
+	syncTree()
+	got := take()
+	sort.Strings(got)
+	if want := []string{"region2", "teama"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sync: got %v, want %v", got, want)
 	}
 }

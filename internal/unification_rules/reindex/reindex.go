@@ -21,10 +21,12 @@
 //
 // A shared rule runs in each sub organization that it reaches, and the blocking index is per
 // organization. What runs in a sub organization depends on the sharing policies of rules and schema
-// attributes, the organization access, the schema of the primary organization, and the tree
-// itself, so many changes can change it. Each of them reports the change through package
-// treechange, and the tree is reconciled by a background job (package jobs): one job per tree,
-// keyed by the primary organization, so the changes reported while it waits or runs merge into it.
+// attributes, the organization access, the schema of the primary organization, and the status of
+// the sub organization, so many changes can change it. Each of them reports the change through
+// package treechange, and the tree is reconciled by a background job (package jobs): one job per
+// tree, keyed by the primary organization, so the changes reported while it waits or runs merge
+// into it. A change of the status of a sub organization reconciles only that sub organization;
+// every other change reconciles the whole tree.
 //
 // The reconcile walks the sub organizations in the order of their IDs, and stores the next one as
 // its progress, so a run that stops resumes there. In each sub organization it compares the
@@ -150,15 +152,20 @@ func record(ctx context.Context, change treechange.Change) error {
 		}
 	}
 	if _, err := enqueue(ctx, JobType, org.PrimaryOrgID, org.PrimaryOrgID, org.PrimaryOrgID,
-		func(existing *jobs.Job) string { return mergePayload(existing, property) }); err != nil {
+		func(existing *jobs.Job) string { return mergePayload(existing, change, property) }); err != nil {
 		return err
 	}
 	wake()
 	return nil
 }
 
-// Payload is the payload of a reconcile job.
+// Payload is the payload of a reconcile job. Each entry holds the generation of the job that asked
+// for it, so a run removes only the entries that were there when it started.
 type Payload struct {
+	// Tree is set when the whole tree is to be reconciled.
+	Tree int `json:"tree,omitempty"`
+	// Orgs holds the sub organizations to reconcile when Tree is not set.
+	Orgs map[string]int `json:"orgs,omitempty"`
 	// Rebuild holds the attributes whose keys can have changed shape, each with the generation of
 	// the job that asked for it.
 	Rebuild map[string]int `json:"rebuild,omitempty"`
@@ -189,12 +196,20 @@ func encode(v any) string {
 	return string(encoded)
 }
 
-// mergePayload adds property to the payload of the job that a request merges into, with the
-// generation that the request gives the job.
-func mergePayload(existing *jobs.Job, property string) string {
+// mergePayload adds the change, and property to rebuild, to the payload of the job that a request
+// merges into, with the generation that the request gives the job.
+func mergePayload(existing *jobs.Job, change treechange.Change, property string) string {
 	p, generation := Payload{}, 1
 	if existing != nil {
 		p, generation = payloadOf(*existing), existing.Generation+1
+	}
+	if change.SubOrgOnly {
+		if p.Orgs == nil {
+			p.Orgs = map[string]int{}
+		}
+		p.Orgs[change.OrgID] = generation
+	} else {
+		p.Tree = generation
 	}
 	if property != "" {
 		if p.Rebuild == nil {
@@ -205,13 +220,17 @@ func mergePayload(existing *jobs.Job, property string) string {
 	return encode(p)
 }
 
-// dropDone removes from the payload the attributes that a run, which started at runGeneration,
-// rebuilt in every sub organization.
+// dropDone removes from the payload the entries that a run, which started at runGeneration, did.
 func dropDone(stored jobs.Job, runGeneration int) string {
 	p := payloadOf(stored)
-	for property, generation := range p.Rebuild {
-		if generation <= runGeneration {
-			delete(p.Rebuild, property)
+	if p.Tree <= runGeneration {
+		p.Tree = 0
+	}
+	for _, entries := range []map[string]int{p.Orgs, p.Rebuild} {
+		for key, generation := range entries {
+			if generation <= runGeneration {
+				delete(entries, key)
+			}
 		}
 	}
 	return encode(p)
@@ -222,8 +241,9 @@ type handler struct{}
 // Refresh keeps nothing in memory: the reconcile changes nothing that reads see.
 func (handler) Refresh(context.Context, []jobs.Job) {}
 
-// Run reconciles the sub organizations of the tree, from the progress of the job. It stops at the
-// first sub organization that fails, so the retry of the job starts there.
+// Run reconciles the sub organizations of the tree, or only those that the payload names, from the
+// progress of the job. It stops at the first sub organization that fails, so the retry of the job
+// starts there.
 func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error {
 	var progress Progress
 	if job.Progress != "" {
@@ -231,11 +251,11 @@ func (handler) Run(ctx context.Context, job *jobs.Job, save jobs.SaveFunc) error
 			return fmt.Errorf("read the progress of job %s: %w", job.JobID, err)
 		}
 	}
-	subOrgs, err := subOrgsOf(ctx, job.PrimaryOrgID)
+	payload := payloadOf(*job)
+	subOrgs, err := subOrgsToCheck(ctx, job.PrimaryOrgID, payload)
 	if err != nil {
 		return err
 	}
-	payload := payloadOf(*job)
 	for i, org := range subOrgs {
 		if org.OrgID < progress.OrgID {
 			continue
@@ -299,14 +319,29 @@ func withRedo(rebuild map[string]int, redo []string) map[string]int {
 	return merged
 }
 
-// subOrgsOf returns the sub organizations of the tree, sorted by ID.
-func subOrgsOf(ctx context.Context, primaryID string) ([]orgModel.Organization, error) {
-	orgs, err := treeOrgs(ctx, primaryID)
-	if err != nil {
-		return nil, fmt.Errorf("read the organizations of %s: %w", primaryID, err)
+// subOrgsToCheck returns the sub organizations that the payload asks to reconcile, sorted by ID: all
+// of the tree, or the named ones.
+func subOrgsToCheck(ctx context.Context, primaryID string, payload Payload) ([]orgModel.Organization, error) {
+	var candidates []orgModel.Organization
+	if payload.Tree > 0 {
+		orgs, err := treeOrgs(ctx, primaryID)
+		if err != nil {
+			return nil, fmt.Errorf("read the organizations of %s: %w", primaryID, err)
+		}
+		candidates = orgs
+	} else {
+		for _, orgID := range sortedKeys(payload.Orgs) {
+			org, err := orgByID(ctx, orgID)
+			if err != nil {
+				return nil, fmt.Errorf("read organization %s: %w", orgID, err)
+			}
+			if org != nil && org.PrimaryOrgID == primaryID {
+				candidates = append(candidates, *org)
+			}
+		}
 	}
-	subOrgs := make([]orgModel.Organization, 0, len(orgs))
-	for _, org := range orgs {
+	subOrgs := make([]orgModel.Organization, 0, len(candidates))
+	for _, org := range candidates {
 		if !org.IsPrimary() {
 			subOrgs = append(subOrgs, org)
 		}

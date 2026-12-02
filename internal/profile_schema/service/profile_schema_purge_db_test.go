@@ -46,7 +46,8 @@ func TestDeletingAnAttributeRecordsThePurgeOfItsValuesAndHoldsItsName(t *testing
 	env := newSchemaEnv(t)
 	stored := env.add(t, constants.Traits, trait("traits.tier"), trait("traits.city"))
 
-	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID, constants.Traits))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID,
+		constants.Traits))
 
 	tasks := env.pendingPurges(t)
 	require.Len(t, tasks, 1)
@@ -113,7 +114,8 @@ func TestWithoutTheTaskTableSchemaChangesWorkAsBefore(t *testing.T) {
 	t.Cleanup(jobs.ResetAvailabilityForTest)
 
 	stored := env.add(t, constants.Traits, trait("traits.tier"))
-	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID, constants.Traits))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID,
+		constants.Traits))
 	env.add(t, constants.Traits, trait("traits.tier"))
 
 	claim := model.ProfileSchemaAttribute{AttributeID: "claim-email", AttributeName: "identity_attributes.email",
@@ -129,7 +131,8 @@ func TestWithoutTheTaskTableSchemaChangesWorkAsBefore(t *testing.T) {
 func TestTheNameIsHeldUntilEveryNodeHasSeenThePurgeEnd(t *testing.T) {
 	env := newSchemaEnv(t)
 	stored := env.add(t, constants.Traits, trait("traits.tier"))
-	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID, constants.Traits))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID,
+		constants.Traits))
 	tasks := env.pendingPurges(t)
 	require.Len(t, tasks, 1)
 	claimed, err := jobs.Claim(env.ctx, tasks[0].JobID, "node-1", time.Now().UTC(), time.Minute)

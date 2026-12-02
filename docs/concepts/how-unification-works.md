@@ -324,11 +324,32 @@ existing: temporary  +  new: permanent
 
 ### Both temporary
 
-The existing profile becomes master, the new profile becomes its child.
+Which profile becomes master depends on whether either of them already has children:
+
+```
+existing has children
+  → existing stays as master
+  → new becomes child of existing
+  → new's children (if any) are re-parented to existing
+```
+
+```
+existing has no children, new has children
+  → new stays as master
+  → existing becomes child of new
+```
+
+```
+neither has children
+  → a new master profile is created, with a new profile_id and no userId
+  → existing and new both become its children
+```
+
+In the last case neither profile ID survives as the master: both profiles' `merged_to` point to the new profile.
 
 ### Both permanent (same userId)
 
-Treated the same as both-temporary — existing becomes master, new becomes child.
+The same as both temporary, except that no new master is created: when neither profile has children, the existing profile becomes master and the new profile becomes its child.
 
 ### Both permanent (different userIds)
 

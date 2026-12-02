@@ -48,7 +48,8 @@ func TestSchemaChangesAreReported(t *testing.T) {
 	stored := env.add(t, constants.Traits, trait("traits.city"))
 	assert.Equal(t, []string{env.orgID}, take(), "add")
 
-	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID))
+	require.NoError(t, env.svc.DeleteProfileSchemaAttributeByID(env.ctx, env.orgID, stored[0].AttributeID,
+		constants.Traits))
 	assert.Equal(t, []string{env.orgID}, take(), "delete")
 
 	env.add(t, constants.Traits, trait("traits.tier"))

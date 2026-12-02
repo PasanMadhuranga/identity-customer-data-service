@@ -68,7 +68,8 @@ func Test_ProfileWritesAfterTraitDelete(t *testing.T) {
 	}, org.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, profileSchemaSvc.DeleteProfileSchemaAttributeByID(ctx, org.ID, flag.AttributeID))
+	require.NoError(t, profileSchemaSvc.DeleteProfileSchemaAttributeByID(ctx, org.ID, flag.AttributeID,
+		constants.Traits))
 
 	_, err = profileSvc.PatchProfile(ctx, created.ProfileID, org.ID,
 		profileModel.ProfilePatchRequest{Traits: map[string]any{"tier": "silver"}})

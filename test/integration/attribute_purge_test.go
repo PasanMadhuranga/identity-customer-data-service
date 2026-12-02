@@ -62,7 +62,7 @@ func Test_DeletedAttributeValuesArePurged(t *testing.T) {
 		ids = append(ids, created.ProfileID)
 	}
 
-	require.NoError(t, schemaSvc.DeleteProfileSchemaAttributeByID(ctx, org.ID, added[0].AttributeID))
+	require.NoError(t, schemaSvc.DeleteProfileSchemaAttributeByID(ctx, org.ID, added[0].AttributeID, constants.Traits))
 	_, err = schemaSvc.AddProfileSchemaAttributesForScope(ctx,
 		[]schemaModel.ProfileSchemaAttribute{trait("tier")}, constants.Traits, org.ID)
 	require.Error(t, err, "the name is held until the purge is done")

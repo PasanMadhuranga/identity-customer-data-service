@@ -29,6 +29,7 @@ import (
 	"time"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	shareModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
@@ -124,7 +125,7 @@ func TestDiff(t *testing.T) {
 }
 
 func TestABatchRebuildsTheUnionOfTheAttributesOfItsJobs(t *testing.T) {
-	job := func(action string, scope jobs.Scope, res *Resource) jobs.Job {
+	job := func(action string, scope scope.Scope, res *Resource) jobs.Job {
 		payload, err := newPayload(action, scope, res)
 		if err != nil {
 			t.Fatal(err)
@@ -132,14 +133,14 @@ func TestABatchRebuildsTheUnionOfTheAttributesOfItsJobs(t *testing.T) {
 		return jobs.Job{JobID: action, InitiatorOrgID: primaryOrg, PrimaryOrgID: primaryOrg, Payload: payload}
 	}
 	got := rebuildOf([]jobs.Job{
-		job(ActionRebuild, jobs.ScopeBelow, &Resource{AttributeNames: []string{email}}),
-		job(ActionReconcile, jobs.ScopeSelf, nil),
-		job(ActionRebuild, jobs.ScopeBelow, &Resource{AttributeNames: []string{phone, email}}),
+		job(ActionRebuild, scope.Below, &Resource{AttributeNames: []string{email}}),
+		job(ActionReconcile, scope.Self, nil),
+		job(ActionRebuild, scope.Below, &Resource{AttributeNames: []string{phone, email}}),
 	})
 	if want := map[string]bool{email: true, phone: true}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if got := rebuildOf([]jobs.Job{job(ActionReconcile, jobs.ScopeBelow, nil)}); len(got) != 0 {
+	if got := rebuildOf([]jobs.Job{job(ActionReconcile, scope.Below, nil)}); len(got) != 0 {
 		t.Fatalf("a reconcile rebuilds nothing: got %v", got)
 	}
 }
@@ -179,12 +180,12 @@ func newFakeTree(t *testing.T) *fakeTree {
 	}
 	savedRunJob, savedAfterDelay, savedAvailable, savedEnqueue, savedWake := runJob, afterDelay,
 		jobsAvailable, enqueue, wake
-	savedOrgByID, savedOrgsOfJobs, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
-		orgsOfJobs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
+	savedOrgByID, savedOrgsInScopes, savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove := orgByID,
+		orgsInScopes, rulesOf, ruleOf, keyAttributes, backfill, removeIndex
 	t.Cleanup(func() {
 		runJob, afterDelay, jobsAvailable, enqueue, wake = savedRunJob, savedAfterDelay,
 			savedAvailable, savedEnqueue, savedWake
-		orgByID, orgsOfJobs, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedOrgsOfJobs,
+		orgByID, orgsInScopes, rulesOf, ruleOf, keyAttributes, backfill, removeIndex = savedOrgByID, savedOrgsInScopes,
 			savedRulesOf, savedRuleOf, savedKeys, savedBackfill, savedRemove
 	})
 
@@ -214,8 +215,9 @@ func newFakeTree(t *testing.T) *fakeTree {
 		}
 		return nil, nil
 	}
-	orgsOfJobs = func(_ context.Context, primaryID string, batch []jobs.Job) ([]orgModel.Organization, error) {
-		return orgService.OrgsInScope(f.orgs, primaryID, batch)
+	orgsInScopes = func(_ context.Context, primaryID string, requests []scope.Request) ([]orgModel.Organization,
+		error) {
+		return orgService.ResolveScopes(f.orgs, primaryID, requests), nil
 	}
 	rulesOf = func(_ context.Context, orgID string) ([]model.UnificationRule, error) { return f.rules[orgID], nil }
 	ruleOf = func(_ context.Context, ruleID, orgID string) (*model.UnificationRule, error) {
@@ -471,12 +473,12 @@ func TestAStatusChangeReconcilesOnlyItsSubOrganization(t *testing.T) {
 
 	// Both sub organizations stop being active, but only sub-b reports it, so only sub-b is checked.
 	f.orgs[1].Status, f.orgs[2].Status = orgModel.StatusDisabled, orgModel.StatusDisabled
-	f.reconcile(t, change{OrgID: "sub-b", Scope: jobs.ScopeSelf})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: scope.Self})
 	assertCalls(t, f, "remove sub-b traits.email")
 
 	// sub-b is active again: its existing profiles are indexed.
 	f.orgs[2].Status = orgModel.StatusActive
-	f.reconcile(t, change{OrgID: "sub-b", Scope: jobs.ScopeSelf})
+	f.reconcile(t, change{OrgID: "sub-b", Scope: scope.Self})
 	assertCalls(t, f, "index sub-b traits.email deterministic")
 }
 
@@ -659,7 +661,7 @@ func TestChangesThatWaitRunAsOneBatch(t *testing.T) {
 	f.setKeys("sub-b", email, phone)
 
 	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
-	submit(change{OrgID: "sub-a", Scope: jobs.ScopeSelf})
+	submit(change{OrgID: "sub-a", Scope: scope.Self})
 	submit(change{OrgID: "primary", RuleID: exactEmail().RuleID})
 	submit(change{OrgID: "primary", RuleID: exactPhone().RuleID})
 	if err := f.runJob(t); err != nil {

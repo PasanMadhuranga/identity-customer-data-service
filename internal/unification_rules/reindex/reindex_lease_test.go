@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
@@ -69,7 +70,7 @@ func TestABackfillLongerThanTheLeaseKeepsItsJob(t *testing.T) {
 		return fake(ctx, orgID, rule)
 	}
 
-	submit(change{OrgID: primaryOrg, Scope: jobs.ScopeBelow})
+	submit(change{OrgID: primaryOrg, Scope: scope.Below})
 	recorded, err := jobs.OfTree(context.Background(), primaryOrg, JobType)
 	if err != nil || len(recorded) != 1 {
 		t.Fatalf("the recorded jobs: %+v, %v", recorded, err)

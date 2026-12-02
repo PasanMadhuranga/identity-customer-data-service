@@ -26,6 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 )
 
 type walkState struct {
@@ -95,7 +97,7 @@ func TestAPayloadKeepsItsActionScopeAndResource(t *testing.T) {
 	type resource struct {
 		Names []string `json:"names"`
 	}
-	encoded, err := NewPayload("purge_things", ScopeSubtree, resource{Names: []string{"x"}})
+	encoded, err := NewPayload("purge_things", scope.Subtree, resource{Names: []string{"x"}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"action":"purge_things","scope":{"self":true,"child_orgs":{"mode":"all"}},`+
 		`"resource":{"names":["x"]}}`, encoded)
@@ -103,15 +105,32 @@ func TestAPayloadKeepsItsActionScopeAndResource(t *testing.T) {
 	payload, err := PayloadOf(Job{Payload: encoded})
 	require.NoError(t, err)
 	assert.Equal(t, "purge_things", payload.Action)
-	assert.Equal(t, ScopeSubtree, payload.ScopeOrDefault())
+	assert.Equal(t, scope.Subtree, payload.ScopeOrDefault())
 	var got resource
 	require.NoError(t, payload.ResourceAs(&got))
 	assert.Equal(t, []string{"x"}, got.Names)
 
-	bare, err := NewPayload("reconcile_things", ScopeSelf, nil)
+	bare, err := NewPayload("reconcile_things", scope.Self, nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"action":"reconcile_things","scope":{"self":true}}`, bare, "no resource is written")
 	none, err := PayloadOf(Job{Payload: `{"action":"old"}`})
 	require.NoError(t, err)
-	assert.Equal(t, ScopeSubtree, none.ScopeOrDefault(), "a payload without a scope reaches the subtree")
+	assert.Equal(t, scope.Subtree, none.ScopeOrDefault(), "a payload without a scope reaches the subtree")
+}
+
+func TestScopeRequestsReadTheScopeOfEachJobRelativeToItsInitiator(t *testing.T) {
+	self, err := NewPayload("a", scope.Self, nil)
+	require.NoError(t, err)
+	requests, err := ScopeRequests([]Job{
+		{JobID: "1", InitiatorOrgID: "S2", Payload: self},
+		{JobID: "2", InitiatorOrgID: "P", Payload: `{"action":"old"}`},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []scope.Request{
+		{InitiatorOrgID: "S2", Scope: scope.Self},
+		{InitiatorOrgID: "P", Scope: scope.Subtree},
+	}, requests, "a job without a scope reaches the subtree of its initiator")
+
+	_, err = ScopeRequests([]Job{{JobID: "bad", Payload: "not json"}})
+	assert.Error(t, err)
 }

@@ -22,7 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	sharingModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 )
 
 // Payload is the common shape of the payload of a job: what it does, to which organizations, and to what data.
@@ -32,34 +32,15 @@ type Payload struct {
 	Action string `json:"action"`
 	// Scope is the organizations that the job changes, relative to the initiator of the job. Without one, the job
 	// changes the initiator and every organization below it.
-	Scope *Scope `json:"scope,omitempty"`
+	Scope *scope.Scope `json:"scope,omitempty"`
 	// Resource is the data that the job changes, as JSON its action defines. A job on all data of its scope has
 	// none.
 	Resource json.RawMessage `json:"resource,omitempty"`
 }
 
-// Scope is the organizations that a job changes, relative to its initiator. ChildOrgs has the shape of the
-// sharing APIs, but it can name an organization at any depth below the initiator, as a job is recorded by code.
-type Scope struct {
-	// Self includes the initiator.
-	Self bool `json:"self,omitempty"`
-	// ChildOrgs reaches the organizations below the initiator.
-	ChildOrgs *sharingModel.ChildOrgs `json:"child_orgs,omitempty"`
-}
-
-// The scopes that most jobs use.
-var (
-	// ScopeSelf is the initiator only.
-	ScopeSelf = Scope{Self: true}
-	// ScopeBelow is every organization below the initiator.
-	ScopeBelow = Scope{ChildOrgs: &sharingModel.ChildOrgs{Mode: sharingModel.ChildOrgsModeAll}}
-	// ScopeSubtree is the initiator and every organization below it. It is the scope of a job without one.
-	ScopeSubtree = Scope{Self: true, ChildOrgs: &sharingModel.ChildOrgs{Mode: sharingModel.ChildOrgsModeAll}}
-)
-
 // NewPayload writes the payload of a job. A nil resource is left out.
-func NewPayload(action string, scope Scope, resource any) (string, error) {
-	p := Payload{Action: action, Scope: &scope}
+func NewPayload(action string, reach scope.Scope, resource any) (string, error) {
+	p := Payload{Action: action, Scope: &reach}
 	if resource != nil {
 		encoded, err := json.Marshal(resource)
 		if err != nil {
@@ -86,12 +67,26 @@ func PayloadOf(job Job) (Payload, error) {
 	return p, nil
 }
 
-// ScopeOrDefault returns the scope of the payload, or ScopeSubtree when it has none.
-func (p Payload) ScopeOrDefault() Scope {
+// ScopeOrDefault returns the scope of the payload, or scope.Subtree when it has none.
+func (p Payload) ScopeOrDefault() scope.Scope {
 	if p.Scope == nil {
-		return ScopeSubtree
+		return scope.Subtree
 	}
 	return *p.Scope
+}
+
+// ScopeRequests reads the scope of each job, relative to its initiator, for the organization
+// service to resolve in the tree.
+func ScopeRequests(batch []Job) ([]scope.Request, error) {
+	requests := make([]scope.Request, 0, len(batch))
+	for _, job := range batch {
+		payload, err := PayloadOf(job)
+		if err != nil {
+			return nil, err
+		}
+		requests = append(requests, scope.Request{InitiatorOrgID: job.InitiatorOrgID, Scope: payload.ScopeOrDefault()})
+	}
+	return requests, nil
 }
 
 // ResourceAs reads the resource of the payload into v. A payload without one leaves v as it is.

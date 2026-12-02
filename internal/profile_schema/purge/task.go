@@ -30,6 +30,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
@@ -86,7 +87,7 @@ func TaskOf(job jobs.Job) (Task, error) {
 // encodePayload writes the payload of the job of a purge. A purge changes the organization that deleted the
 // attributes and every organization below it, as a shared or inherited attribute leaves values in them too.
 func encodePayload(task Task) (string, error) {
-	return jobs.NewPayload(Action, jobs.ScopeSubtree, resource{AttributeScope: task.Scope,
+	return jobs.NewPayload(Action, scope.Subtree, resource{AttributeScope: task.Scope,
 		ApplicationIdentifier: task.ApplicationIdentifier, AttributeNames: task.AttributeNames})
 }
 

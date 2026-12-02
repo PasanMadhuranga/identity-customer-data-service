@@ -43,7 +43,11 @@ func PrimaryOrgID(ctx context.Context, orgID string) (string, error) {
 // deleted the attributes and every organization below it, since a shared or inherited attribute leaves values in
 // them too. The organization that deleted them is one of them, stored or not.
 func OrgsOf(ctx context.Context, job jobs.Job) ([]string, error) {
-	orgs, err := orgService.OrgsOfJobs(ctx, job.PrimaryOrgID, []jobs.Job{job})
+	requests, err := jobs.ScopeRequests([]jobs.Job{job})
+	if err != nil {
+		return nil, err
+	}
+	orgs, err := orgService.OrgsInScopes(ctx, job.PrimaryOrgID, requests)
 	if err != nil {
 		return nil, err
 	}

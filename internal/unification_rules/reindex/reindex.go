@@ -59,6 +59,7 @@ import (
 	irStore "github.com/wso2/identity-customer-data-service/internal/identity_resolution/store"
 	"github.com/wso2/identity-customer-data-service/internal/identity_resolution/worker"
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 	orgService "github.com/wso2/identity-customer-data-service/internal/organization/service"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
 	sharingService "github.com/wso2/identity-customer-data-service/internal/sharing/service"
@@ -107,7 +108,7 @@ var (
 	enqueue       = jobs.Enqueue
 	wake          = jobs.Wake
 	orgByID       = orgService.GetOrganizationByID
-	orgsOfJobs    = orgService.OrgsOfJobs
+	orgsInScopes  = orgService.OrgsInScopes
 	rulesOf       = urService.GetUnificationRuleService().GetUnificationRules
 	ruleOf        = urService.GetUnificationRuleService().GetUnificationRule
 	keyAttributes = irStore.GetBlockingKeyAttributes
@@ -125,7 +126,7 @@ type change struct {
 	// Property names the attribute of the rule, when the rule can no longer be read.
 	Property string
 	// Scope is the organizations that the change reaches, relative to OrgID.
-	Scope jobs.Scope
+	Scope scope.Scope
 	// OwnRules says that OrgID changed its own rules. Only a primary organization writes rules, so
 	// an OrgID that is not stored, as for an organization without sub organizations, is its own
 	// tree. Without the job table, such a change is reconciled in the background of the node.
@@ -151,40 +152,40 @@ func Start() {
 
 // A status change of a sub organization changes only what runs in it.
 func onSubOrgStatusChange(orgID string) {
-	submit(change{OrgID: orgID, Scope: jobs.ScopeSelf})
+	submit(change{OrgID: orgID, Scope: scope.Self})
 }
 
 func onOrgAccessChange(primaryOrgID string) {
-	submit(change{OrgID: primaryOrgID, Scope: jobs.ScopeBelow})
+	submit(change{OrgID: primaryOrgID, Scope: scope.Below})
 }
 
 // A policy of a rule changes where the rule runs, so its keys are rebuilt where it still runs. A
 // policy of a schema attribute changes where rules on the attribute can run.
 func onPolicyChange(ownerOrgID, resourceType, resourceID string) {
 	if resourceType == model.SharingResourceType {
-		submit(change{OrgID: ownerOrgID, RuleID: resourceID, Scope: jobs.ScopeBelow})
+		submit(change{OrgID: ownerOrgID, RuleID: resourceID, Scope: scope.Below})
 		return
 	}
-	submit(change{OrgID: ownerOrgID, Scope: jobs.ScopeBelow})
+	submit(change{OrgID: ownerOrgID, Scope: scope.Below})
 }
 
 func onSchemaChange(orgID string) {
-	submit(change{OrgID: orgID, Scope: jobs.ScopeBelow})
+	submit(change{OrgID: orgID, Scope: scope.Below})
 }
 
 // A change of a rule reconciles its own organization, and the organizations below it when the rule
 // is shared. A rule whose key shape changed, or that was deleted, is rebuilt where it runs: a rule
 // that is deleted and created again before the job runs can have another shape.
 func onRuleChange(c urService.RuleChange) {
-	scope := jobs.ScopeSelf
+	reach := scope.Self
 	if c.Shared {
-		scope = jobs.ScopeSubtree
+		reach = scope.Subtree
 	}
 	property := ""
 	if c.KeyShapeChanged || c.Deleted {
 		property = c.PropertyName
 	}
-	submit(change{OrgID: c.OrgID, Property: property, Scope: scope, OwnRules: true})
+	submit(change{OrgID: c.OrgID, Property: property, Scope: reach, OwnRules: true})
 }
 
 // Stop removes the hooks that Start registered.
@@ -250,17 +251,17 @@ func record(ctx context.Context, c change) error {
 			property = rule.PropertyName
 		}
 	}
-	scope := c.Scope
-	if !scope.Self && scope.ChildOrgs == nil {
+	reach := c.Scope
+	if reach.IsEmpty() {
 		// A change without a scope reaches the organizations below the changed one.
-		scope = jobs.ScopeBelow
+		reach = scope.Below
 	}
 	action := ActionReconcile
 	var res *Resource
 	if property != "" {
 		action, res = ActionRebuild, &Resource{AttributeNames: []string{property}}
 	}
-	payload, err := newPayload(action, scope, res)
+	payload, err := newPayload(action, reach, res)
 	if err != nil {
 		return err
 	}
@@ -299,11 +300,11 @@ func reconcileInMemory(job jobs.Job) {
 }
 
 // newPayload writes a payload, and leaves out a nil resource.
-func newPayload(action string, scope jobs.Scope, res *Resource) (string, error) {
+func newPayload(action string, reach scope.Scope, res *Resource) (string, error) {
 	if res == nil {
-		return jobs.NewPayload(action, scope, nil)
+		return jobs.NewPayload(action, reach, nil)
 	}
-	return jobs.NewPayload(action, scope, res)
+	return jobs.NewPayload(action, reach, res)
 }
 
 // Resource is the resource of a rebuild: the attributes whose keys can have changed shape.
@@ -406,7 +407,11 @@ func withRedo(rebuild map[string]bool, redo []string) map[string]bool {
 // their scopes.
 func orgsToCheck(ctx context.Context, primaryID string, batch []jobs.Job) (map[string]orgModel.Organization,
 	error) {
-	list, err := orgsOfJobs(ctx, primaryID, batch)
+	requests, err := jobs.ScopeRequests(batch)
+	if err != nil {
+		return nil, err
+	}
+	list, err := orgsInScopes(ctx, primaryID, requests)
 	if err != nil {
 		return nil, fmt.Errorf("read the organizations of the jobs of %s: %w", primaryID, err)
 	}

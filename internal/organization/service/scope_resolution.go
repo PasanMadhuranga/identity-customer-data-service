@@ -23,22 +23,21 @@ import (
 	"sort"
 
 	"github.com/wso2/identity-customer-data-service/internal/organization/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/scope"
 	"github.com/wso2/identity-customer-data-service/internal/organization/store"
 	sharingModel "github.com/wso2/identity-customer-data-service/internal/sharing/model"
-	"github.com/wso2/identity-customer-data-service/internal/system/jobs"
 )
 
-// OrgsOfJobs returns the organizations that the jobs change, sorted by ID: the union of the scope of each job,
-// relative to its initiator, in the tree of the primary organization. An initiator that is not stored, such as a
-// primary organization without sub organizations, is its own tree.
-func OrgsOfJobs(ctx context.Context, primaryOrgID string, batch []jobs.Job) ([]model.Organization, error) {
+// OrgsInScopes returns the organizations that the requests reach, sorted by ID: the union of the scope
+// of each request, relative to its initiator, in the tree of the primary organization. An initiator that
+// is not stored, such as a primary organization without sub organizations, is its own tree. When each
+// request reaches only its initiator, the tree is not read.
+func OrgsInScopes(ctx context.Context, primaryOrgID string, requests []scope.Request) ([]model.Organization,
+	error) {
 	var tree []model.Organization
-	if selfOnly, err := onlySelf(batch); err != nil {
-		return nil, err
-	} else if selfOnly {
-		// Each job changes only its initiator, so the tree is not read.
-		for _, job := range batch {
-			org, err := store.GetOrganizationByID(ctx, job.InitiatorOrgID)
+	if onlySelf(requests) {
+		for _, request := range requests {
+			org, err := store.GetOrganizationByID(ctx, request.InitiatorOrgID)
 			if err != nil {
 				return nil, err
 			}
@@ -46,29 +45,27 @@ func OrgsOfJobs(ctx context.Context, primaryOrgID string, batch []jobs.Job) ([]m
 				tree = append(tree, *org)
 			}
 		}
-	} else if tree, err = store.GetOrganizationsByPrimaryOrg(ctx, primaryOrgID); err != nil {
-		return nil, err
-	}
-	return OrgsInScope(tree, primaryOrgID, batch)
-}
-
-// onlySelf reports whether each job of the batch changes only its initiator.
-func onlySelf(batch []jobs.Job) (bool, error) {
-	for _, job := range batch {
-		payload, err := jobs.PayloadOf(job)
-		if err != nil {
-			return false, err
-		}
-		if payload.ScopeOrDefault().ChildOrgs != nil {
-			return false, nil
+	} else {
+		var err error
+		if tree, err = store.GetOrganizationsByPrimaryOrg(ctx, primaryOrgID); err != nil {
+			return nil, err
 		}
 	}
-	return true, nil
+	return ResolveScopes(tree, primaryOrgID, requests), nil
 }
 
-// OrgsInScope is OrgsOfJobs over the organizations of a tree that the caller has read.
-func OrgsInScope(tree []model.Organization, primaryOrgID string, batch []jobs.Job) ([]model.Organization,
-	error) {
+// onlySelf reports whether each request reaches only its initiator.
+func onlySelf(requests []scope.Request) bool {
+	for _, request := range requests {
+		if request.Scope.ChildOrgs != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveScopes is OrgsInScopes over the organizations of a tree that the caller has read.
+func ResolveScopes(tree []model.Organization, primaryOrgID string, requests []scope.Request) []model.Organization {
 	byID := make(map[string]model.Organization, len(tree))
 	children := map[string][]string{}
 	for _, org := range tree {
@@ -101,14 +98,9 @@ func OrgsInScope(tree []model.Organization, primaryOrgID string, batch []jobs.Jo
 			addBelow(child)
 		}
 	}
-	for _, job := range batch {
-		payload, err := jobs.PayloadOf(job)
-		if err != nil {
-			return nil, err
-		}
-		scope := payload.ScopeOrDefault()
-		initiator := job.InitiatorOrgID
-		if scope.Self {
+	for _, request := range requests {
+		reach, initiator := request.Scope, request.InitiatorOrgID
+		if reach.Self {
 			if _, stored := byID[initiator]; stored {
 				add(initiator)
 			} else {
@@ -118,14 +110,14 @@ func OrgsInScope(tree []model.Organization, primaryOrgID string, batch []jobs.Jo
 					Status: model.StatusActive}
 			}
 		}
-		if scope.ChildOrgs == nil {
+		if reach.ChildOrgs == nil {
 			continue
 		}
-		if scope.ChildOrgs.Mode == sharingModel.ChildOrgsModeAll {
+		if reach.ChildOrgs.Mode == sharingModel.ChildOrgsModeAll {
 			addBelow(initiator)
 			continue
 		}
-		for _, selected := range scope.ChildOrgs.Orgs {
+		for _, selected := range reach.ChildOrgs.Orgs {
 			add(selected.OrgID)
 			if selected.Reach == sharingModel.ReachSubtree {
 				addBelow(selected.OrgID)
@@ -137,5 +129,5 @@ func OrgsInScope(tree []model.Organization, primaryOrgID string, batch []jobs.Jo
 		orgs = append(orgs, org)
 	}
 	sort.Slice(orgs, func(i, j int) bool { return orgs[i].OrgID < orgs[j].OrgID })
-	return orgs, nil
+	return orgs
 }

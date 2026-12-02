@@ -198,7 +198,14 @@ var mssqlStatements = map[string]string{
 			CASE WHEN $4 <> 'prev' THEN p.profile_id END DESC
 		OFFSET 0 ROWS FETCH NEXT $5 ROWS ONLY`,
 
-	"CDS-PRF-12": `MERGE application_data WITH (HOLDLOCK) AS t
+	// FORCESEEK keeps concurrent writes of different profiles off each other's rows.
+	"CDS-PRF-04": `SELECT app_id, application_data FROM application_data
+		WITH (FORCESEEK (unique_profile_app (profile_id))) WHERE profile_id = $1;`,
+
+	"CDS-PRF-06": `SELECT app_id, application_data FROM application_data
+		WITH (FORCESEEK (unique_profile_app (profile_id, app_id))) WHERE profile_id = $1 AND app_id = $2;`,
+
+	"CDS-PRF-12": `MERGE application_data WITH (HOLDLOCK, FORCESEEK (unique_profile_app (profile_id, app_id))) AS t
 		USING (SELECT $1 AS profile_id, $2 AS app_id) AS s ON t.profile_id = s.profile_id AND t.app_id = s.app_id
 		WHEN MATCHED THEN UPDATE SET application_data = $3
 		WHEN NOT MATCHED THEN INSERT (profile_id, app_id, application_data) VALUES ($1, $2, $3);`,

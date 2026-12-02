@@ -635,12 +635,6 @@ func BackfillAttribute(ctx context.Context, orgID string, rule urModel.Unificati
 	var batchErr error
 
 	for {
-		// A run that stops, or that lost its job to another node, ends here and not at its next query.
-		if err := ctx.Err(); err != nil {
-			logger.Info(fmt.Sprintf("Reindexer: backfill of '%s' for org '%s' stopped after %d profiles",
-				rule.PropertyName, orgID, totalScanned))
-			return err
-		}
 		profiles, err := irStore.GetProfilesForOrgAfter(ctx, orgID, afterProfileID, constants.GetProfilesPageSize)
 		if err != nil {
 			logger.Error(fmt.Sprintf(

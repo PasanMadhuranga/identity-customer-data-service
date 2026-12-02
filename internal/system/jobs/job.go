@@ -296,21 +296,6 @@ func SaveProgress(ctx context.Context, job Job, progress string, now time.Time, 
 	return saved, err
 }
 
-// RenewLease extends the lease of a job that owner holds to now + lease. It returns ErrLost when the
-// job is gone or another node holds it.
-func RenewLease(ctx context.Context, jobID, owner string, now time.Time, lease time.Duration) error {
-	return runInTransaction(ctx, func(txCtx context.Context) error {
-		stored, err := Lock(txCtx, jobID)
-		if err != nil {
-			return err
-		}
-		if stored == nil || stored.LeaseOwner != owner {
-			return ErrLost
-		}
-		return exec(txCtx, scripts.RenewBackgroundJobLease, now.Add(lease), now, jobID)
-	})
-}
-
 // Finish ends a run that did all its work: the job is marked done, with the other jobs of its batch. It does
 // nothing when another node holds the job.
 func Finish(ctx context.Context, job Job) error {

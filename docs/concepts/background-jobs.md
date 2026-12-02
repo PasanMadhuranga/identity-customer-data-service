@@ -16,7 +16,7 @@ The job types today:
 - **On start.** Every node starts the runner with the server. It reads the job table at once, so each job type knows its pending jobs before the first run, and runs the jobs that no other node holds.
 - **With nothing to do.** The runner is idle. Each node reads the job table every 30 seconds, which is how a job recorded on another node reaches it. Nothing else runs.
 - **When a job is recorded.** The node that recorded it starts it at once. Another node can take it at its next check if the first node is busy or stops.
-- **One node at a time.** A node claims a job under a lease of 2 minutes. While the run works, the runner renews the lease every 30 seconds, also during a long step that saves no progress. Another node takes the job over only after the lease ends. When the runner finds that another node took its job, or that the job was cancelled, it stops the run.
+- **One node at a time.** A node claims a job under a lease of 2 minutes and renews it as the job goes. Another node takes the job over only after the lease ends.
 - **One job at a time on a node.** A node runs the jobs it can claim one after the other. The jobs run in parallel only on different nodes.
 - **Progress.** A job stores its progress as it goes, as JSON its type defines. A run that stops, by a graceful stop, a killed node or a failure, resumes from it.
 - **On stop or restart.** A graceful stop ends the running job at once and gives up its lease, so any node, the restarted one included, resumes it from its progress at its next check. It is not counted as a failed attempt. A killed node cannot give up its lease, but loses nothing that was stored: once the lease ends, after up to 2 minutes, any node resumes the job from its progress.

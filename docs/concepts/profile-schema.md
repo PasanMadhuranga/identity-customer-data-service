@@ -93,7 +93,7 @@ The following attributes are built into every profile regardless of the org sche
 
 Deleting an attribute removes it from the schema at once. Its values on the profiles are removed in the background by an attribute purge, a [background job](background-jobs.md):
 
-- The delete records the purge in the same transaction, as a row of `background_jobs` of type `attribute_purge`. A whole-scope or whole-schema delete records one purge per scope, and per application for `application_data`.
+- The delete records the purge in the same transaction, as a row of `background_jobs` of type `attribute_purge`.
 - The purge covers every organization under the primary organization, because a shared or inherited attribute leaves values in sub organizations too. An organization that defines its own attribute of the same name keeps its values.
 - Until the purge is done, reads leave the values out, and a profile filter on the attribute matches no profile. This holds in each organization the purge removes values from: an organization that defines its own attribute of the same name keeps its values, and reads show them. Each node keeps the pending purges in memory, loaded from the job table at start and on every check, so this costs no query on a read. Another node learns of a delete within 30 seconds.
 - Until the purge is done, and for 60 seconds after, an attribute of the same name cannot be created, or another attribute renamed to it: the request fails with `409 CDS-13007`. The new attribute would otherwise take up the old values, or be hidden by a node that has not yet seen the purge end.

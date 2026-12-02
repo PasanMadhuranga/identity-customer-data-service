@@ -199,11 +199,10 @@ Profile schema:
 
 | Event | Operation | Details |
 |---|---|---|
-| `profile_schema.delete` | `DELETE /profile-schema` | |
 | `profile_schema.sync` | `POST /profile-schema/sync` | `sync_event` |
 | `profile_schema_attribute.create` | `POST /profile-schema/{scope}` | `scope` |
 | `profile_schema_attribute.update` | `PUT /profile-schema/{scope}/{attrID}` | `scope` |
-| `profile_schema_attribute.delete` | `DELETE /profile-schema/{scope}/{attrID}`, `DELETE /profile-schema/{scope}` | `scope` |
+| `profile_schema_attribute.delete` | `DELETE /profile-schema/{scope}/{attrID}` | `scope` |
 | `profile_schema_sharing_policy.<action>` | `/profile-schema/{scope}/{attrID}/sharing-policies` | `scope`, `attribute_id` |
 
 Unification rules:

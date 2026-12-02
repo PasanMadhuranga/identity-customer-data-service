@@ -45,8 +45,6 @@ func NewProfileSchemaService(mux *http.ServeMux) *ProfileSchemaService {
 	const base = constants.APIBasePath + "/v1"
 	// Register routes using Go 1.22 ServeMux patterns on shared mux
 	s.mux.HandleFunc("GET "+base+"/profile-schema", s.handler.GetProfileSchema)
-	s.mux.HandleFunc("DELETE "+base+"/profile-schema",
-		audit.Wrap(audit.ProfileSchemaDelete, s.handler.DeleteProfileSchema))
 	s.mux.HandleFunc("POST "+base+"/profile-schema/sync",
 		audit.Wrap(audit.ProfileSchemaSync, s.handler.SyncProfileSchema))
 
@@ -54,8 +52,6 @@ func NewProfileSchemaService(mux *http.ServeMux) *ProfileSchemaService {
 	s.mux.HandleFunc("POST "+base+"/profile-schema/{scope}",
 		audit.Wrap(audit.ProfileSchemaAttributeCreate, s.handler.AddProfileSchemaAttributesForScope))
 	s.mux.HandleFunc("GET "+base+"/profile-schema/{scope}", s.handler.GetProfileSchemaAttributeForScope)
-	s.mux.HandleFunc("DELETE "+base+"/profile-schema/{scope}",
-		audit.Wrap(audit.ProfileSchemaAttributeDelete, s.handler.DeleteProfileSchemaAttributeForScope))
 
 	// Attribute-level (preserve original verb mapping)
 	s.mux.HandleFunc("GET "+base+"/profile-schema/{scope}/{attrID}", s.handler.GetProfileSchemaAttributeByID)

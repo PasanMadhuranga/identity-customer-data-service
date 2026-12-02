@@ -539,27 +539,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
-    delete:
-      tags: [Profile Schema]
-      summary: Delete the whole profile schema
-      description: |
-        Deleting removes the attributes from the schema at once. Their values are removed from the
-        profiles in the background; until then, reads leave them out, and an attribute of the same
-        name cannot be created (409, `CDS-13007`).
-
-        <br><b>Scope required:</b> `profile_schema:delete`
-      operationId: deleteProfileSchema
-      responses:
-        '204':
-          description: Profile schema deleted
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
 
   /profile-schema/sync:
     post:
@@ -714,36 +693,6 @@ paths:
           description: |
             Conflict. An attribute conflicts with one that already exists, or the values of a
             deleted attribute of the same name are still being removed (`CDS-13007`).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-    delete:
-      tags: [Profile Schema]
-      summary: Delete all schema attributes of a scope
-      description: |
-        Not allowed for `identity_attributes`, which
-        returns a 405.
-
-        Deleting removes the attributes from the schema at once. Their values are removed from the
-        profiles in the background; until then, reads leave them out, and an attribute of the same
-        name cannot be created (409, `CDS-13007`).
-
-        <br><b>Scope required:</b> `profile_schema:delete`
-      operationId: deleteProfileSchemaForScope
-      responses:
-        '204':
-          description: Attributes deleted
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '405':
-          description: Method Not Allowed. The scope is `identity_attributes`, whose attributes are managed in the identity provider.
           content:
             application/json:
               schema:

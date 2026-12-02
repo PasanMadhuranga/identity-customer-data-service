@@ -386,42 +386,6 @@ func (psh *ProfileSchemaHandler) PatchProfileSchemaAttributeByID(w http.Response
 	_ = json.NewEncoder(w).Encode(attribute)
 }
 
-// DeleteProfileSchema removes the entire profile schema.
-func (psh *ProfileSchemaHandler) DeleteProfileSchema(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	err := security.AuthnAndAuthz(r, "profile_schema:delete")
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-	org, err := orgService.ResolveOrganization(r.Context(), utils.ExtractOrgHandleFromPath(r))
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-	if !isCDSEnabled(ctx, org.ID) {
-		clientError := errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.CDSNotEnabled.Code,
-			Message:     errors2.CDSNotEnabled.Message,
-			Description: errors2.CDSNotEnabled.Description,
-		}, http.StatusBadRequest)
-		utils.HandleError(w, clientError)
-		return
-	}
-	schemaProvider := provider.NewProfileSchemaProvider()
-	schemaService := schemaProvider.GetProfileSchemaService()
-	err = schemaService.DeleteProfileSchema(ctx, org.ID)
-
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // DeleteProfileSchemaAttributeByID removes a profile schema attribute.
 func (psh *ProfileSchemaHandler) DeleteProfileSchemaAttributeByID(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -460,63 +424,6 @@ func (psh *ProfileSchemaHandler) DeleteProfileSchemaAttributeByID(w http.Respons
 	schemaService := schemaProvider.GetProfileSchemaService()
 
 	err = schemaService.DeleteProfileSchemaAttributeByID(ctx, org.ID, attributeID, scope)
-
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// DeleteProfileSchemaAttributeForScope deletes all schema attributes in the scope given in the path. Identity
-// attributes cannot be deleted through it.
-func (psh *ProfileSchemaHandler) DeleteProfileSchemaAttributeForScope(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	err := security.AuthnAndAuthz(r, "profile_schema:delete")
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-	org, err := orgService.ResolveOrganization(r.Context(), utils.ExtractOrgHandleFromPath(r))
-	if err != nil {
-		utils.HandleError(w, err)
-		return
-	}
-
-	if !isCDSEnabled(ctx, org.ID) {
-		clientError := errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.CDSNotEnabled.Code,
-			Message:     errors2.CDSNotEnabled.Message,
-			Description: errors2.CDSNotEnabled.Description,
-		}, http.StatusBadRequest)
-		utils.HandleError(w, clientError)
-		return
-	}
-	scope := r.PathValue("scope")
-	if !constants.AllowedAttributesScope[scope] {
-		clientError := errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.ProfileSchemaAddBadRequest.Code,
-			Message:     errors2.ProfileSchemaAddBadRequest.Message,
-			Description: "Invalid scope for profile schema attribute: " + scope,
-		}, http.StatusBadRequest)
-		utils.WriteErrorResponse(w, clientError)
-		return
-	}
-	if scope == constants.IdentityAttributes {
-		clientError := errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.InvalidAttribute.Code,
-			Message:     errors2.InvalidAttribute.Message,
-			Description: "Identity attributes cannot be created or modified via this endpoint.",
-		}, http.StatusMethodNotAllowed)
-		utils.WriteErrorResponse(w, clientError)
-		return
-	}
-	schemaProvider := provider.NewProfileSchemaProvider()
-	schemaService := schemaProvider.GetProfileSchemaService()
-
-	err = schemaService.DeleteProfileSchemaAttributesByScope(ctx, org.ID, scope)
 
 	if err != nil {
 		utils.HandleError(w, err)

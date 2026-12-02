@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	consentModel "github.com/wso2/identity-customer-data-service/internal/consent/model"
+	consentService "github.com/wso2/identity-customer-data-service/internal/consent/service"
 	consentStore "github.com/wso2/identity-customer-data-service/internal/consent/store"
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileService "github.com/wso2/identity-customer-data-service/internal/profile/service"
@@ -350,6 +351,59 @@ func TestGetAllProfilesAppliesConsentForOtherCallers(t *testing.T) {
 	withoutCategory := list("?attributes=traits")
 	require.Len(t, withoutCategory, 2)
 	assert.Empty(t, withoutCategory[consented.ProfileID].Traits, "no category requested shares no trait")
+}
+
+// An application that is not a system application reads, and lists by, its own application data
+// once the profile consents to share it, with the category made as the API makes it.
+func TestApplicationDataIsSharedWithItsApplicationByConsent(t *testing.T) {
+	env := newProfileHandlerEnv(t)
+	require.NoError(t, schemaStore.AddProfileSchemaAttributesForScope(env.ctx, []schemaModel.ProfileSchemaAttribute{{
+		AttributeID:           "attr-application_data.theme",
+		AttributeName:         constants.ApplicationData + ".theme",
+		Scope:                 constants.ApplicationData,
+		ApplicationIdentifier: constants.ConsoleApp,
+		ValueType:             constants.StringDataType,
+		MergeStrategy:         "overwrite",
+		Mutability:            constants.MutabilityReadWrite,
+	}}, constants.ApplicationData, env.orgID))
+	category, err := consentService.GetConsentCategoryService().AddConsentCategory(env.ctx, env.orgID,
+		consentModel.ConsentCategory{
+			CategoryName: "Personalised experience",
+			Purpose:      "personalization",
+			Attributes: []consentModel.ConsentAttribute{
+				{AttributeName: constants.ApplicationData + ".theme", ApplicationIdentifier: constants.ConsoleApp},
+			},
+		})
+	require.NoError(t, err)
+
+	create := func() *model.ProfileResponse {
+		created, err := env.svc.CreateProfile(env.ctx, model.ProfileRequest{ApplicationData: map[string]interface{}{
+			constants.ConsoleApp: map[string]interface{}{"theme": "dark"}}}, env.orgID)
+		require.NoError(t, err)
+		return created
+	}
+	consented := create()
+	notConsented := create()
+	require.NoError(t, env.svc.UpdateProfileConsents(env.ctx, consented.ProfileID, env.orgID,
+		[]model.ConsentRecord{{CategoryIdentifier: category.CategoryIdentifier, IsConsented: true}}))
+
+	read := func(profileID string) model.ProfileResponse {
+		recorder := env.call(t, env.h.GetProfile, http.MethodGet, env.auth.ValidToken,
+			"?includeApplicationData=true&consentCategoryId="+category.CategoryIdentifier, "", profileIDOf(profileID))
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		return decodeProfile(t, recorder)
+	}
+	assert.Equal(t, map[string]map[string]any{constants.ConsoleApp: {"theme": "dark"}},
+		read(consented.ProfileID).ApplicationData)
+	assert.Empty(t, read(notConsented.ProfileID).ApplicationData, "data the profile does not share is not read")
+
+	recorder := env.call(t, env.h.GetAllProfiles, http.MethodGet, env.auth.ValidToken,
+		"?filter=application_data.theme+eq+dark&consentCategoryId="+category.CategoryIdentifier, "", nil)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var page model.ProfileListAPIResponse
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &page))
+	require.Len(t, page.Items, 1, "a profile is listed by its application data only when it shares it")
+	assert.Equal(t, consented.ProfileID, page.Items[0].ProfileID)
 }
 
 func TestUpdateProfile(t *testing.T) {

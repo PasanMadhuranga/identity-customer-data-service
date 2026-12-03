@@ -39,6 +39,7 @@ Identity Server.
    [customer_data_service]
    enable = true
    server_url = "https://localhost:8900"
+   sync_url = "https://localhost:8901"
    admin_username = "admin"
    admin_password = "<AUTH_SERVER_ADMIN_PASSWORD in secrets.env>"
    ```

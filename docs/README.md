@@ -33,7 +33,9 @@ Identity Server.
    CDD runs in the foreground on `https://localhost:8900`; Ctrl+C stops it. It
    starts on an inbuilt database, so nothing else has to be installed.
 3. **Switch it on in the Identity Server**, by adding this to the Identity
-   Server's `deployment.toml` and restarting it:
+   Server's `deployment.toml` and restarting it. You can download the latest
+   Identity Server from the
+   [downloads page](https://choreolabs.com/products/downloads/?product=wso2is).
 
    ```toml
    [customer_data_service]

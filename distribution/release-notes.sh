@@ -84,17 +84,39 @@ INTRO
 # --- Downloads ------------------------------------------------------------ #
 echo "## Downloads"
 echo
-echo "| Platform | Artifact | SHA-256 |"
-echo "|---|---|---|"
+echo "| OS | Architecture | Artifact | SHA-256 |"
+echo "|---|---|---|---|"
+
+# Go's os/arch names are what the zips are named by, but amd64 and arm64 are
+# easy to mix up at a glance, so each is shown beside the name people know.
+os_label() {
+  case "$1" in
+    darwin)  echo "macOS (\`darwin\`)" ;;
+    linux)   echo "Linux (\`linux\`)" ;;
+    windows) echo "Windows (\`windows\`)" ;;
+    *)       echo "\`$1\`" ;;
+  esac
+}
+arch_label() {
+  case "$1/$2" in
+    darwin/amd64) echo "\`amd64\` (x86_64 / Intel)" ;;
+    darwin/arm64) echo "\`arm64\` (Apple Silicon)" ;;
+    */amd64)      echo "\`amd64\` (x86_64)" ;;
+    */arm64)      echo "\`arm64\` (aarch64)" ;;
+    *)            echo "\`$2\`" ;;
+  esac
+}
 
 found=0
 for zip in "$DIST_DIR"/$PRODUCT-*-"$PACK_VERSION".zip; do
   [ -e "$zip" ] || continue
   name="$(basename "$zip")"
   # choreo-cdd-<os>-<arch>-<version>.zip
-  platform="$(echo "$name" | sed -E "s/^$PRODUCT-([a-z0-9]+)-([a-z0-9]+)-.*/\1\/\2/")"
-  printf '| %s | [%s](https://github.com/%s/releases/download/%s/%s) | `%s` |\n' \
-    "$platform" "$name" "$REPO" "$VERSION" "$name" "$(digest_of "$zip")"
+  os="$(echo "$name" | sed -E "s/^$PRODUCT-([a-z0-9]+)-([a-z0-9]+)-.*/\1/")"
+  arch="$(echo "$name" | sed -E "s/^$PRODUCT-([a-z0-9]+)-([a-z0-9]+)-.*/\2/")"
+  printf '| %s | %s | [%s](https://github.com/%s/releases/download/%s/%s) | `%s` |\n' \
+    "$(os_label "$os")" "$(arch_label "$os" "$arch")" \
+    "$name" "$REPO" "$VERSION" "$name" "$(digest_of "$zip")"
   found=$((found + 1))
 done
 [ "$found" -gt 0 ] || { echo "release-notes: no packs in $DIST_DIR" >&2; exit 1; }

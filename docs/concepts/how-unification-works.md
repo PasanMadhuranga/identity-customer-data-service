@@ -153,7 +153,7 @@ Agreement and disagreement on the same attribute rarely carry equal weight, so e
 | **National ID** | HIGH | HIGH |
 | **Name** | LOW | MEDIUM |
 
-Both default from `attribute_type` when the operator does not set them. A rule with `mismatch_strength: HIGH` is *discriminating*: a disagreement on it vetoes automatic merging whatever else agrees.
+Both default from `attribute_type` when the operator does not set them. A rule with `mismatch_strength: HIGH` is *discriminating*: a disagreement on it vetoes automatic merging whatever else agrees — except an exact unique-identifier match, or any deterministic match while the organisation's `deterministic_match_decisive` is on (step 3, "Decisive short-circuit", in [The algorithm](#the-algorithm) below).
 
 ### The algorithm
 
@@ -230,14 +230,16 @@ Rules: **P1** `nic` (UNIQUE_ID, deterministic) · **P2** `name` (NAME, fuzzy) ·
 | 6 | NIC agrees, everything else differs | 1.00 | 0.10 | 0.00 | **AUTO_MERGE** | Unique ID is conclusive on its own |
 | 7 | Nothing reaches the bar | 0.00 | 0.42 | 0.30 | **UNIQUE** | No primary signal |
 
-Rules: **P1** `email` (EMAIL, deterministic) · **P2** `dob` (DATE, deterministic).
+Rules: **P1** `email` (EMAIL, deterministic) · **P2** `dob` (DATE, deterministic). Both rules are deterministic, so the outcome depends on the organisation's `deterministic_match_decisive` setting (step 3, "Decisive short-circuit", in [The algorithm](#the-algorithm)).
 
-| # | Scenario | email | dob | Outcome | Why |
+| # | Scenario | email | dob | `deterministic_match_decisive` on (default) | `deterministic_match_decisive` off |
 |---|---|---|---|---|---|
-| 8 | Email agrees, DOB absent | 1.00 | — | **AUTO_MERGE** | Email is `match_strength: HIGH` and top priority |
-| 9 | Email agrees, DOB differs | 1.00 | 0.00 | **MANUAL_REVIEW** | DOB is `mismatch_strength: HIGH` → veto |
-| 10 | Email agrees but 300 profiles share it | 1.00 | — | **MANUAL_REVIEW** | Value too common to identify anyone |
-| 11 | Both hold `noreply@example.com` | — | — | **UNIQUE** | Placeholder reads as `UNKNOWN`, not as agreement |
+| 8 | Email agrees, DOB absent | 1.00 | — | **AUTO_MERGE** — the email agrees exactly, which is decisive | **AUTO_MERGE** — email is `match_strength: HIGH` and top priority |
+| 9 | Email agrees, DOB differs | 1.00 | 0.00 | **AUTO_MERGE** — the email decides before the DOB veto (step 4) is checked | **MANUAL_REVIEW** — DOB is `mismatch_strength: HIGH` → veto |
+| 10 | Email agrees but 300 profiles share it | 1.00 | — | **AUTO_MERGE** — the email decides before the rarity check (step 6) is reached | **MANUAL_REVIEW** — value too common to identify anyone |
+| 11 | Both hold `noreply@example.com` | — | — | **UNIQUE** — placeholder reads as `UNKNOWN`, not as agreement | **UNIQUE** — same |
+
+Rows 9 and 10 are the reason to turn the setting off: while it is on, an exact match on any deterministic rule merges the pair even when a discriminating attribute contradicts it or the matched value is shared by many profiles. See [Unification Rules](unification-rules.md#letting-other-rules-object-deterministic_match_decisive).
 
 ### Why the previous model was replaced
 

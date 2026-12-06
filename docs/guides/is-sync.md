@@ -7,7 +7,7 @@ CDD receives lifecycle events from Identity Server (IS) via a webhook-style HTTP
 ## Endpoint
 
 ```
-POST /cds/api/profiles/sync
+POST /t/{org-handle}/cds/api/v1/profiles/sync
 Authorization: Basic <admin credentials>
 ```
 

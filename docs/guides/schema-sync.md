@@ -7,7 +7,7 @@ When claim definitions change in Identity Server, CDD must update its local prof
 ## Endpoint
 
 ```
-POST /cds/api/profile-schema/sync
+POST /t/{org-handle}/cds/api/v1/profile-schema/sync
 Authorization: Basic <admin credentials>
 ```
 
@@ -18,14 +18,14 @@ Authorization: Basic <admin credentials>
 ```json
 {
   "event": "POST_ADD_EXTERNAL_CLAIM",
-  "orgId": "carbon.super"
+  "orgHandle": "carbon.super"
 }
 ```
 
 | Field | Description |
 |---|---|
 | `event` | The IS event type (see below) |
-| `orgId` | The organisation whose schema should be re-synced |
+| `orgHandle` | The handle of the organisation whose schema should be re-synced. The organisation comes from this field, not from the path |
 
 ---
 

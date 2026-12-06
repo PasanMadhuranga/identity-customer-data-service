@@ -9,7 +9,16 @@ exact `filter`, a tolerant `fuzzyFilter`, or both.
 | `fuzzyFilter` | Profiles whose values are *similar* to the ones given — a misspelt name, an email address or phone number written differently — each with a match score |
 | both | Profiles similar on the `fuzzyFilter` values **and** exactly satisfying every `filter` condition |
 
-Every search needs the `profile:view` scope.
+Every search needs the `profile:view` operation, which the access token
+carries as this scope:
+
+| Call | Operation | Scope (root organization) | Scope (sub organization) |
+|---|---|---|---|
+| `GET /profiles` | `profile:view` | `internal_cds_profile_view` | `internal_org_cds_profile_view` |
+
+The Identity Server lists the scope under the API resource "Customer Data
+Service profile management API". The mapping of every operation to its scopes
+is in the `required_scopes` section of `deployment.yaml`.
 
 ---
 

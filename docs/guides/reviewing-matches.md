@@ -11,6 +11,25 @@ This guide is about working the queue.
 
 ---
 
+## Scopes
+
+The calls in this guide need these operations, which the access token carries
+as these scopes:
+
+| Call | Operation | Scope (root organization) | Scope (sub organization) |
+|---|---|---|---|
+| `GET /config` | `admin_config:view` | `internal_cds_admin_config_view` | `internal_org_cds_admin_config_view` |
+| `PATCH /config` | `admin_config:update` | `internal_cds_admin_config_update` | — (a sub organization uses its primary organization's settings) |
+| `GET /identity-resolution/review-tasks` | `identity_resolution:view` | `internal_cds_identity_resolution_view` | `internal_org_cds_identity_resolution_view` |
+| `POST /identity-resolution/review-tasks/{taskId}/resolve` | `identity_resolution:update` | `internal_cds_identity_resolution_update` | `internal_org_cds_identity_resolution_update` |
+
+The Identity Server lists them under the API resources "Customer Data Service
+config management API" and "Customer Data Service identity resolution API".
+The mapping of every operation to its scopes is in the `required_scopes`
+section of `deployment.yaml`.
+
+---
+
 ## Deciding what reaches the queue
 
 Three settings of the organization, read and changed with `GET` and

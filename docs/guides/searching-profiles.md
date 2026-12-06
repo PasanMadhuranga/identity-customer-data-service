@@ -19,8 +19,16 @@ A condition is written `<attribute> <operator> <value>`:
 
 ```
 GET /profiles?filter=traits.city eq Colombo
-GET /profiles?filter=identity_attributes.email sw jane
+GET /profiles?filter=identity_attributes.emailaddress sw jane
 ```
+
+`<attribute>` is the name of an attribute in the organization's profile schema.
+With the Identity Server, the identity attributes are named after its local
+claims: `http://wso2.org/claims/emailaddress` is
+`identity_attributes.emailaddress`, `http://wso2.org/claims/givenname` is
+`identity_attributes.givenname`. `GET /profile-schema/identity_attributes`
+lists them. A name the schema does not have matches no profile: the request
+does not fail, it returns an empty page.
 
 | Operator | Meaning |
 |---|---|

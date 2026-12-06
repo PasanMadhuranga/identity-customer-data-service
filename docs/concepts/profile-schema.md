@@ -14,7 +14,7 @@ Profile attributes are organised into three scopes:
 | `traits` | Behavioural or preference data managed by the application (e.g. language, segments) |
 | `application_data` | Per-application attributes, namespaced by application identifier |
 
-Attribute names must be prefixed with their scope, e.g. `identity_attributes.email`, `traits.preferred_language`, `application_data.score`.
+Attribute names must be prefixed with their scope, e.g. `identity_attributes.emailaddress`, `traits.preferred_language`, `application_data.score`.
 
 ---
 

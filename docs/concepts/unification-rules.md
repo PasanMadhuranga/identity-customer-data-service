@@ -50,7 +50,7 @@ Objections only ever downgrade an automatic merge to a review task. Nothing merg
 | `rule_id` | System-generated UUID |
 | `org_handle` | The organisation this rule belongs to |
 | `rule_name` | Human-readable name (also used as the `reason` recorded on a merge) |
-| `property_name` | The attribute name to match on (e.g. `identity_attributes.email`) |
+| `property_name` | The attribute name to match on (e.g. `identity_attributes.emailaddress`) |
 | `property_id` | The `attribute_id` of the schema attribute being matched |
 | `priority` | Lower number = evaluated first. Rules are sorted ascending by priority. |
 | `is_active` | Only active rules are evaluated during unification |
@@ -183,7 +183,7 @@ This reason appears in `merged_from[].reason` on the master profile after the me
 
 Priority is a **gate**, not a weight. Rules are walked in priority order and the first one that agrees sets the match score outright; lower-priority rules corroborate it but cannot raise it. Ordering therefore decides which rule is held accountable for a merge, which is what an operator sees when asking why two profiles were combined.
 
-- Assign lower priority numbers to high-confidence identifiers (e.g. `identity_attributes.email` at priority 1)
+- Assign lower priority numbers to high-confidence identifiers (e.g. `identity_attributes.emailaddress` at priority 1)
 - Assign higher priority numbers to weaker signals (e.g. `traits.city` at priority 10)
 - Leave gaps between priorities (e.g. 10, 20, 30) so new rules can be inserted without reordering
 - Priorities must be unique within an organisation; a duplicate is rejected

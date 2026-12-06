@@ -38,8 +38,8 @@ xattr -dr com.apple.quarantine choreo-cdd-1.0.0
 
 A pack is extracted onto a machine where nothing else has been installed, so
 it defaults to the inbuilt database and needs no database server to start.
-Switch `datasource` in `repository/conf/deployment.yaml` to PostgreSQL, MySQL
-or SQL Server for a production deployment — see the
+Switch `datasource` in `repository/conf/deployment.yaml` to PostgreSQL, MySQL,
+SQL Server or Oracle for a production deployment — see the
 [README](../../README.md#-database) for which to choose.
 
 ## Configuring CDD
@@ -55,7 +55,7 @@ defaults already match a default Identity Server on the same host:
 | `sync.addr.host`, `sync.addr.port` | `127.0.0.1`, `8901` | the sync endpoints have to be on another address; without `sync.addr` they are served on `addr` |
 | `server_url` | `https://localhost:8900` | the Identity Server reaches CDD by another name |
 | `tls.cert_dir` | `repository/resources/security` | the TLS material is mounted elsewhere |
-| `datasource` | the inbuilt database | in production — PostgreSQL, MySQL or SQL Server |
+| `datasource` | the inbuilt database | in production — PostgreSQL, MySQL, SQL Server or Oracle |
 | `application_identifier_type` | `app_id` | the Console identifies applications by client ID; the two have to match |
 
 Credentials are not written into it; see [Secrets](#secrets).

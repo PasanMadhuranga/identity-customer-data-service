@@ -52,7 +52,7 @@ Identity Server.
 
 The pack works out of the box with a default Identity Server on the same host.
 Before production, replace the default certificate and move to PostgreSQL,
-MySQL or SQL Server — the [installation guide](guides/on-prem-installation.md)
+MySQL, SQL Server or Oracle — the [installation guide](guides/on-prem-installation.md)
 covers configuration, certificates, secrets and running CDD as a service.
 
 ## Concepts
